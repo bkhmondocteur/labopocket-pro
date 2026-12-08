@@ -1,0 +1,62 @@
+{
+  "name": "LaboPocket Pro — Gestion d'Échantillons Médicaux",
+  "short_name": "LaboPocket Pro",
+  "description": "Application PWA Offline-First pour délégués médicaux et pharmaceutiques : gestion de stock d'échantillons, traçabilité des remises et rapports officiels.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#F8F9FA",
+  "theme_color": "#1A2B4C",
+  "lang": "fr",
+  "categories": ["medical", "business", "productivity"],
+  "icons": [
+    {
+      "src": "./assets/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./assets/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "./assets/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./assets/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Nouvelle Remise",
+      "short_name": "Remise +",
+      "description": "Enregistrer une remise d'échantillons à un praticien",
+      "url": "./index.html#distribution",
+      "icons": [{ "src": "./assets/icons/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Stock Échantillons",
+      "short_name": "Stock",
+      "description": "Consulter et approvisionner le stock",
+      "url": "./index.html#stock",
+      "icons": [{ "src": "./assets/icons/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Rapports d'Activité",
+      "short_name": "Rapports",
+      "description": "Générer des rapports PDF et Excel",
+      "url": "./index.html#reports",
+      "icons": [{ "src": "./assets/icons/icon-192.png", "sizes": "192x192" }]
+    }
+  ]
+}
