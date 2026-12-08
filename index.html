@@ -54,8 +54,9 @@
           <span class="sync-badge hidden" id="sync-pending-badge">0</span>
         </button>
 
-        <button type="button" class="icon-btn header-profile-btn" id="btn-open-profile" aria-label="Profil et paramètres" title="Profil délégué, signature &amp; Cloud Firebase">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+        <button type="button" class="sync-pill header-settings-btn" id="btn-open-profile" aria-label="Menu Réglages" title="Réglages : Bases Labos, Praticiens, Sauvegarde locale, Profil &amp; Cloud">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px;"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span>Réglages</span>
         </button>
       </div>
     </header>
@@ -556,6 +557,13 @@
         </div>
 
         <div id="med-fields-group">
+          <div class="form-group" id="med-lab-picker-group">
+            <label for="med-lab-catalog-select">Pré-remplir depuis la base du laboratoire</label>
+            <select id="med-lab-catalog-select">
+              <option value="">— Saisie libre ou choisir dans le catalogue labo —</option>
+            </select>
+          </div>
+
           <div class="form-grid-2">
             <div class="form-group">
               <label for="med-nom">Nom commercial *</label>
@@ -757,18 +765,21 @@
     </div>
   </div>
 
-  <!-- Modal 5 : Profil Délégué, Signature, Démo & Cloud Firebase -->
+  <!-- Modal 5 : Menu Réglages (Profil, Bases Labos & Praticiens, Sauvegarde Locale, Cloud, Démo) -->
   <div class="modal-backdrop hidden" id="modal-profile" role="dialog" aria-modal="true" aria-labelledby="modal-profile-title">
-    <div class="modal-card modal-lg">
+    <div class="modal-card modal-xl">
       <div class="modal-header">
-        <h3 id="modal-profile-title">Profil Délégué, Signature &amp; Cloud</h3>
+        <h3 id="modal-profile-title">Réglages &amp; Bases de Données</h3>
         <button type="button" class="modal-close" data-close-modal="modal-profile" aria-label="Fermer">&times;</button>
       </div>
       <div class="modal-body">
         <div class="profile-tabs">
           <button type="button" class="chip active" data-profile-tab="delegate">Profil &amp; Signature</button>
-          <button type="button" class="chip" data-profile-tab="cloud">Firebase Cloud &amp; Sync</button>
-          <button type="button" class="chip" data-profile-tab="demo">Données Démo &amp; Sauvegarde</button>
+          <button type="button" class="chip" data-profile-tab="labs">Médicaments / Labo</button>
+          <button type="button" class="chip" data-profile-tab="practitioners_db">Base Praticiens</button>
+          <button type="button" class="chip" data-profile-tab="backup">Sauvegarde &amp; Restauration</button>
+          <button type="button" class="chip" data-profile-tab="cloud">Firebase Cloud</button>
+          <button type="button" class="chip" data-profile-tab="demo">Démo &amp; Reset</button>
         </div>
 
         <!-- Onglet Profil & Signature -->
@@ -818,6 +829,159 @@
             <button type="submit" class="btn btn-gold">Enregistrer le profil</button>
           </div>
         </form>
+
+        <!-- Onglet Médicaments par Laboratoire -->
+        <div class="profile-tab-panel hidden" data-panel="labs">
+          <div class="info-box">
+            <strong>Base de médicaments spécifique par laboratoire :</strong> Créez ou sélectionnez un laboratoire, importez sa liste officielle d'échantillons (Excel `.xlsx`, CSV ou JSON) ou ajoutez des références manuellement pour alimenter votre stock en 1 clic.
+          </div>
+
+          <div class="settings-section-card">
+            <div class="form-grid-2">
+              <div class="form-group">
+                <label for="settings-lab-select">Laboratoire sélectionné</label>
+                <select id="settings-lab-select"></select>
+              </div>
+              <div class="form-group">
+                <label for="settings-new-lab-name">Créer un nouveau laboratoire</label>
+                <div class="input-with-btn">
+                  <input type="text" id="settings-new-lab-name" placeholder="Ex : PFIZER, SANOFI, PIERRE FABRE…" />
+                  <button type="button" class="btn btn-gold btn-sm" id="btn-create-lab">+ Créer</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="cloud-btn-row mt-1">
+              <button type="button" class="btn btn-navy btn-xs" id="btn-set-active-lab">Définir comme laboratoire actif</button>
+              <button type="button" class="btn btn-outline btn-xs" id="btn-dl-lab-template">Modèle Excel (.xlsx)</button>
+              <label class="btn btn-gold btn-xs file-btn-label">
+                Importer base Labo (.xlsx/.csv/.json)
+                <input type="file" id="input-import-lab-meds" accept=".xlsx,.xls,.csv,.json" hidden />
+              </label>
+              <button type="button" class="btn btn-outline btn-xs" id="btn-export-lab-meds">Exporter base Labo (.xlsx)</button>
+              <button type="button" class="btn btn-danger-outline btn-xs" id="btn-delete-lab">Supprimer Labo</button>
+            </div>
+          </div>
+
+          <form id="form-add-lab-med" class="settings-section-card">
+            <h4 class="settings-sub-title">Ajouter une référence au laboratoire sélectionné</h4>
+            <div class="form-grid-3">
+              <div class="form-group">
+                <label for="labmed-nom">Nom commercial *</label>
+                <input type="text" id="labmed-nom" required placeholder="Ex : CARDIOVAL 80 mg" />
+              </div>
+              <div class="form-group">
+                <label for="labmed-dci">DCI</label>
+                <input type="text" id="labmed-dci" placeholder="Ex : Valsartan" />
+              </div>
+              <div class="form-group">
+                <label for="labmed-dosage">Dosage</label>
+                <input type="text" id="labmed-dosage" placeholder="Ex : 80 mg" />
+              </div>
+            </div>
+            <div class="form-grid-3">
+              <div class="form-group">
+                <label for="labmed-forme">Forme</label>
+                <input type="text" id="labmed-forme" value="Comprimé" placeholder="Comprimé, Gélule, Sirop…" />
+              </div>
+              <div class="form-group">
+                <label for="labmed-cond">Conditionnement</label>
+                <input type="text" id="labmed-cond" placeholder="Ex : Boîte de 30" />
+              </div>
+              <div class="form-group">
+                <label for="labmed-barcode">Code-barres EAN/GTIN</label>
+                <input type="text" id="labmed-barcode" placeholder="Ex : 3400930001122" />
+              </div>
+            </div>
+            <div class="cloud-btn-row">
+              <button type="submit" class="btn btn-navy btn-sm">+ Ajouter à la base du laboratoire</button>
+            </div>
+          </form>
+
+          <div class="settings-section-card">
+            <div class="panel-header">
+              <h4>Catalogue du laboratoire (<span id="lab-catalog-count">0</span> référence(s))</h4>
+            </div>
+            <div id="settings-lab-catalog-list" class="compact-list settings-scroll-list"></div>
+          </div>
+        </div>
+
+        <!-- Onglet Base Praticiens (Médecins, Pharmaciens, Dentistes) -->
+        <div class="profile-tab-panel hidden" data-panel="practitioners_db">
+          <div class="info-box">
+            <strong>Base de données des professionnels de santé :</strong> Importez, complétez ou exportez votre annuaire complet de <strong>Médecins</strong>, <strong>Pharmaciens</strong> et <strong>Dentistes</strong> (format Excel `.xlsx`, CSV ou JSON).
+          </div>
+
+          <div class="settings-section-card">
+            <div id="settings-prac-stats" class="stat-metrics-row"></div>
+
+            <div class="cloud-btn-row mt-1">
+              <button type="button" class="btn btn-outline btn-xs" id="btn-dl-prac-template">Modèle Excel Praticiens (.xlsx)</button>
+              <label class="btn btn-gold btn-xs file-btn-label">
+                Importer Praticiens (.xlsx/.csv/.json)
+                <input type="file" id="input-import-practitioners" accept=".xlsx,.xls,.csv,.json" hidden />
+              </label>
+              <button type="button" class="btn btn-navy btn-xs" id="btn-export-prac-excel">Exporter Base (.xlsx)</button>
+              <button type="button" class="btn btn-outline btn-xs" id="btn-add-prac-from-settings">+ Ajout rapide</button>
+            </div>
+
+            <label class="checkbox-inline mt-1">
+              <input type="checkbox" id="chk-replace-practitioners" />
+              <span>Remplacer l'annuaire existant lors de l'importation (sinon fusion sans doublons)</span>
+            </label>
+          </div>
+
+          <div class="settings-section-card">
+            <div class="panel-header">
+              <h4>Aperçu des praticiens enregistrés</h4>
+            </div>
+            <div id="settings-practitioners-list" class="compact-list settings-scroll-list"></div>
+          </div>
+        </div>
+
+        <!-- Onglet Sauvegarde Locale (Dossier) & Restauration -->
+        <div class="profile-tab-panel hidden" data-panel="backup">
+          <div class="info-box">
+            <strong>Dossier de sauvegarde local &amp; Restauration :</strong> Choisissez ou créez un dossier local sur votre appareil (Chrome / Edge) pour enregistrer automatiquement vos sauvegardes complètes (stock, mouvements, laboratoires, praticiens) avec rotation sur 5 fichiers, ou utilisez les instantanés locaux et l'import/export JSON.
+          </div>
+
+          <div class="settings-section-card">
+            <div id="backup-folder-status-box" class="cloud-status-box"></div>
+
+            <div class="cloud-btn-row mt-1">
+              <button type="button" class="btn btn-navy btn-sm" id="btn-choose-backup-dir">Choisir / Créer dossier de sauvegarde</button>
+              <button type="button" class="btn btn-gold btn-sm" id="btn-backup-now">Sauvegarder maintenant</button>
+              <button type="button" class="btn btn-outline btn-sm" id="btn-download-backup-json">Télécharger fichier (.json)</button>
+              <button type="button" class="btn btn-danger-outline btn-xs" id="btn-clear-backup-dir">Détacher dossier</button>
+            </div>
+
+            <label class="checkbox-inline mt-1">
+              <input type="checkbox" id="chk-auto-backup" />
+              <span>Sauvegarde automatique après chaque mouvement (Entrée / Remise)</span>
+            </label>
+          </div>
+
+          <div class="settings-section-card">
+            <h4 class="settings-sub-title">Restaurer depuis un fichier de sauvegarde (.json)</h4>
+            <div class="cloud-btn-row">
+              <label class="btn btn-navy btn-sm file-btn-label">
+                Choisir un fichier (.json) à restaurer
+                <input type="file" id="input-restore-backup-json" accept=".json,application/json" hidden />
+              </label>
+              <label class="checkbox-inline">
+                <input type="checkbox" id="chk-restore-merge" />
+                <span>Fusionner sans écraser les données existantes</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="settings-section-card">
+            <div class="panel-header">
+              <h4>Sauvegardes disponibles (Dossier local &amp; Navigateur)</h4>
+            </div>
+            <div id="backup-list-container" class="compact-list settings-scroll-list"></div>
+          </div>
+        </div>
 
         <!-- Onglet Firebase Cloud -->
         <div class="profile-tab-panel hidden" data-panel="cloud">

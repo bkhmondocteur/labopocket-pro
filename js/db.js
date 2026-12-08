@@ -8,13 +8,16 @@
  */
 
 const DB_NAME = 'LaboPocketProDB';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 const STORES = {
   PROFILE: 'profil_delegue',
   MEDICATIONS: 'catalogue_medicaments',
   PRACTITIONERS: 'annuaire_praticiens',
   MOVEMENTS: 'mouvements_stock',
+  LABS: 'laboratoires',
+  LAB_CATALOG: 'referentiel_medicaments',
+  LOCAL_BACKUPS: 'local_backups',
   SYNC_QUEUE: 'sync_queue',
   META: 'app_meta'
 };
@@ -93,11 +96,29 @@ class LaboDB {
         if (!db.objectStoreNames.contains(STORES.META)) {
           db.createObjectStore(STORES.META, { keyPath: 'key' });
         }
+        if (!db.objectStoreNames.contains(STORES.LABS)) {
+          db.createObjectStore(STORES.LABS, { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains(STORES.LAB_CATALOG)) {
+          const refStore = db.createObjectStore(STORES.LAB_CATALOG, { keyPath: 'id' });
+          refStore.createIndex('laboId', 'laboId', { unique: false });
+          refStore.createIndex('codeBarre', 'codeBarre', { unique: false });
+        }
+        if (!db.objectStoreNames.contains(STORES.LOCAL_BACKUPS)) {
+          const bkpStore = db.createObjectStore(STORES.LOCAL_BACKUPS, { keyPath: 'id' });
+          bkpStore.createIndex('createdAt', 'createdAt', { unique: false });
+        }
       };
 
       request.onsuccess = () => {
         this.db = request.result;
+        this.db.onversionchange = () => {
+          this.db.close();
+        };
         resolve();
+      };
+      request.onblocked = () => {
+        console.warn('LaboPocketProDB upgrade blocked by another open tab.');
       };
       request.onerror = () => reject(request.error);
     });
@@ -294,6 +315,7 @@ class LaboDB {
     };
 
     await this._saveWithSync(STORES.MOVEMENTS, movement);
+    this._triggerAutoBackupIfEnabled();
     return { medication: updatedMed, movement };
   }
 
@@ -393,7 +415,469 @@ class LaboDB {
       createdMovements.push(movement);
     }
 
+    this._triggerAutoBackupIfEnabled();
     return createdMovements;
+  }
+
+  // ==================== BASES DE DONNÉES PAR LABORATOIRE ====================
+
+  async getLaboratories() {
+    const list = await this.getAll(STORES.LABS);
+    return list.sort((a, b) => (a.nom || '').localeCompare(b.nom || '', 'fr'));
+  }
+
+  async getActiveLaboratoryId() {
+    const meta = await this.getById(STORES.META, 'active_lab_id');
+    if (meta && meta.value) return meta.value;
+    const labs = await this.getLaboratories();
+    return labs[0]?.id || '';
+  }
+
+  async setActiveLaboratoryId(laboId) {
+    await this._putLocal(STORES.META, { key: 'active_lab_id', value: laboId || '' });
+    if (laboId) {
+      const lab = await this.getById(STORES.LABS, laboId);
+      if (lab) {
+        const profile = await this.getProfile();
+        await this.saveProfile({ ...profile, laboratoireNom: lab.nom });
+      }
+    }
+  }
+
+  async saveLaboratory({ id, nom, code, notes }) {
+    const cleanName = (nom || '').trim();
+    if (!cleanName) throw new Error('Le nom du laboratoire est requis.');
+    const record = {
+      id: id || this.generateId('lab'),
+      nom: cleanName,
+      code: (code || '').trim(),
+      notes: (notes || '').trim(),
+      updatedAt: new Date().toISOString()
+    };
+    await this._putLocal(STORES.LABS, record);
+    const activeId = await this.getActiveLaboratoryId();
+    if (!activeId) {
+      await this.setActiveLaboratoryId(record.id);
+    }
+    return record;
+  }
+
+  async deleteLaboratory(laboId) {
+    const refs = await this.getLabCatalog(laboId);
+    for (const item of refs) {
+      await this._deleteLocal(STORES.LAB_CATALOG, item.id);
+    }
+    await this._deleteLocal(STORES.LABS, laboId);
+    const activeId = await this.getActiveLaboratoryId();
+    if (activeId === laboId) {
+      const remaining = await this.getLaboratories();
+      await this._putLocal(STORES.META, { key: 'active_lab_id', value: remaining[0]?.id || '' });
+    }
+  }
+
+  async getLabCatalog(laboId = null) {
+    const all = await this.getAll(STORES.LAB_CATALOG);
+    const filtered = laboId ? all.filter((item) => item.laboId === laboId) : all;
+    return filtered.sort((a, b) => (a.nomCommercial || '').localeCompare(b.nomCommercial || '', 'fr'));
+  }
+
+  async saveLabCatalogItem(item) {
+    if (!item.laboId) throw new Error('Laboratoire non sélectionné.');
+    const cleanName = (item.nomCommercial || '').trim();
+    if (!cleanName) throw new Error('Le nom commercial du médicament est requis.');
+    const record = {
+      id: item.id || this.generateId('refmed'),
+      laboId: item.laboId,
+      nomCommercial: cleanName,
+      dci: (item.dci || '').trim(),
+      dosage: (item.dosage || '').trim(),
+      formeGalenique: (item.formeGalenique || 'Comprimé').trim(),
+      conditionnement: (item.conditionnement || 'Boîte').trim(),
+      codeBarre: (item.codeBarre || '').trim(),
+      seuilAlerteStock: Math.max(1, Number(item.seuilAlerteStock) || 10)
+    };
+    await this._putLocal(STORES.LAB_CATALOG, record);
+    return record;
+  }
+
+  async deleteLabCatalogItem(id) {
+    await this._deleteLocal(STORES.LAB_CATALOG, id);
+  }
+
+  async importLabCatalogItems(laboId, rows, { replace = false } = {}) {
+    if (!laboId) throw new Error('Veuillez sélectionner ou créer un laboratoire cible.');
+    if (replace) {
+      const existing = await this.getLabCatalog(laboId);
+      for (const ex of existing) {
+        await this._deleteLocal(STORES.LAB_CATALOG, ex.id);
+      }
+    }
+
+    const current = await this.getLabCatalog(laboId);
+    let imported = 0;
+    let updated = 0;
+
+    for (const raw of rows) {
+      const nom = (raw.nomCommercial || '').trim();
+      if (!nom) continue;
+      const dosage = (raw.dosage || '').trim();
+      const barcode = (raw.codeBarre || '').trim();
+
+      const match = current.find(
+        (c) =>
+          (barcode && c.codeBarre && c.codeBarre === barcode) ||
+          (c.nomCommercial.toLowerCase() === nom.toLowerCase() && (c.dosage || '').toLowerCase() === dosage.toLowerCase())
+      );
+
+      if (match) {
+        await this.saveLabCatalogItem({ ...match, ...raw, id: match.id, laboId });
+        updated += 1;
+      } else {
+        const created = await this.saveLabCatalogItem({ ...raw, laboId });
+        current.push(created);
+        imported += 1;
+      }
+    }
+    return { imported, updated };
+  }
+
+  async importPractitioners(rows, { replace = false } = {}) {
+    if (replace) {
+      await this._clearStore(STORES.PRACTITIONERS);
+    }
+
+    const current = await this.getPractitioners();
+    let imported = 0;
+    let updated = 0;
+
+    const normalizeProfession = (val) => {
+      const v = String(val || '').toLowerCase();
+      if (v.includes('pharm')) return 'Pharmacien';
+      if (v.includes('dent') || v.includes('chirurgien-dent')) return 'Dentiste';
+      return 'Médecin';
+    };
+
+    const normalizeTitre = (val, prof) => {
+      const v = String(val || '').trim();
+      if (['Dr.', 'Pr.', 'Pharm.'].includes(v)) return v;
+      if (/^pr\b/i.test(v)) return 'Pr.';
+      if (/^pharm/i.test(v) || prof === 'Pharmacien') return 'Pharm.';
+      return 'Dr.';
+    };
+
+    for (const raw of rows) {
+      const nomComplet = (raw.nomComplet || '').trim();
+      if (!nomComplet) continue;
+      const profession = normalizeProfession(raw.profession);
+      const titre = normalizeTitre(raw.titre, profession);
+      const lieuExercice = (raw.lieuExercice || 'Non précisé').trim();
+
+      const match = current.find(
+        (p) =>
+          p.nomComplet.toLowerCase() === nomComplet.toLowerCase() &&
+          p.lieuExercice.toLowerCase() === lieuExercice.toLowerCase()
+      );
+
+      const payload = {
+        id: match ? match.id : undefined,
+        titre,
+        nomComplet,
+        profession,
+        specialite: (raw.specialite || (profession === 'Pharmacien' ? 'Officine' : profession === 'Dentiste' ? 'Chirurgien-dentiste' : 'Généraliste')).trim(),
+        lieuExercice,
+        telephone: (raw.telephone || '').trim(),
+        notes: (raw.notes || '').trim()
+      };
+
+      const saved = await this.savePractitioner(payload);
+      if (match) {
+        updated += 1;
+      } else {
+        current.push(saved);
+        imported += 1;
+      }
+    }
+    return { imported, updated };
+  }
+
+  async deletePractitioner(id) {
+    await this._deleteLocal(STORES.PRACTITIONERS, id);
+  }
+
+  // ==================== SAUVEGARDE LOCALE (DOSSIER) & RESTAURATION ====================
+
+  isDirectoryPickerSupported() {
+    return typeof window !== 'undefined' && typeof window.showDirectoryPicker === 'function';
+  }
+
+  async isAutoBackupEnabled() {
+    const meta = await this.getById(STORES.META, 'auto_backup_enabled');
+    return meta ? Boolean(meta.value) : false;
+  }
+
+  async setAutoBackupEnabled(enabled) {
+    await this._putLocal(STORES.META, { key: 'auto_backup_enabled', value: Boolean(enabled) });
+  }
+
+  _triggerAutoBackupIfEnabled() {
+    this.isAutoBackupEnabled().then((enabled) => {
+      if (enabled) {
+        this.runLocalBackup({ auto: true }).catch(() => {});
+      }
+    });
+  }
+
+  async chooseBackupDirectory() {
+    if (!this.isDirectoryPickerSupported()) {
+      throw new Error('La sélection directe de dossier est supportée sur Chrome / Edge (Bureau & Android récent). Utilisez les sauvegardes locales intégrées ou l’export JSON ci-dessous.');
+    }
+    const handle = await window.showDirectoryPicker({ mode: 'readwrite' });
+    await this._putLocal(STORES.META, {
+      key: 'backup_dir_handle',
+      value: handle,
+      dirName: handle.name,
+      selectedAt: new Date().toISOString()
+    });
+    const res = await this.runLocalBackup({ auto: false });
+    return { dirName: handle.name, ...res };
+  }
+
+  async clearBackupDirectory() {
+    await this._deleteLocal(STORES.META, 'backup_dir_handle');
+  }
+
+  async getBackupDirectoryStatus() {
+    const entry = await this.getById(STORES.META, 'backup_dir_handle');
+    if (!entry || !entry.value) {
+      return { configured: false, dirName: null, permission: 'none', supported: this.isDirectoryPickerSupported() };
+    }
+    const handle = entry.value;
+    let permission = 'unknown';
+    try {
+      if (typeof handle.queryPermission === 'function') {
+        permission = await handle.queryPermission({ mode: 'readwrite' });
+      }
+    } catch (e) {
+      permission = 'prompt';
+    }
+    return {
+      configured: true,
+      dirName: entry.dirName || handle.name,
+      permission,
+      supported: this.isDirectoryPickerSupported(),
+      handle
+    };
+  }
+
+  async requestBackupDirectoryPermission() {
+    const st = await this.getBackupDirectoryStatus();
+    if (!st.configured || !st.handle) return false;
+    if (st.permission === 'granted') return true;
+    const res = await st.handle.requestPermission({ mode: 'readwrite' });
+    return res === 'granted';
+  }
+
+  async exportFullBackupJson() {
+    const [
+      profil_delegue,
+      laboratoires,
+      referentiel_medicaments,
+      catalogue_medicaments,
+      annuaire_praticiens,
+      mouvements_stock,
+      activeLabId
+    ] = await Promise.all([
+      this.getAll(STORES.PROFILE),
+      this.getAll(STORES.LABS),
+      this.getAll(STORES.LAB_CATALOG),
+      this.getAll(STORES.MEDICATIONS),
+      this.getAll(STORES.PRACTITIONERS),
+      this.getAll(STORES.MOVEMENTS),
+      this.getActiveLaboratoryId()
+    ]);
+
+    return JSON.stringify(
+      {
+        app: 'LaboPocket Pro',
+        formatVersion: 2,
+        exportedAt: new Date().toISOString(),
+        activeLabId,
+        profil_delegue,
+        laboratoires,
+        referentiel_medicaments,
+        catalogue_medicaments,
+        annuaire_praticiens,
+        mouvements_stock
+      },
+      null,
+      2
+    );
+  }
+
+  async runLocalBackup({ auto = false, maxBackups = 5 } = {}) {
+    const jsonContent = await this.exportFullBackupJson();
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+    const filename = `labopocket_backup_${stamp}.json`;
+
+    // 1. Toujours conserver un instantané rotatif (5 max) dans IndexedDB
+    const snapshot = {
+      id: `bkp_${stamp}_${Math.random().toString(36).slice(2, 6)}`,
+      filename,
+      createdAt: now.toISOString(),
+      sizeBytes: jsonContent.length,
+      auto,
+      content: jsonContent
+    };
+    await this._putLocal(STORES.LOCAL_BACKUPS, snapshot);
+
+    const allSnaps = (await this.getAll(STORES.LOCAL_BACKUPS)).sort(
+      (a, b) => new Date(b.createdAt) - new Date(a.createdAt)
+    );
+    for (let i = maxBackups; i < allSnaps.length; i++) {
+      await this._deleteLocal(STORES.LOCAL_BACKUPS, allSnaps[i].id);
+    }
+
+    // 2. Si un dossier physique local a été choisi, écrire le fichier et appliquer la rotation sur 5 fichiers
+    let writtenToFolder = false;
+    let folderError = null;
+    const dirStatus = await this.getBackupDirectoryStatus();
+
+    if (dirStatus.configured && dirStatus.handle) {
+      try {
+        let perm = dirStatus.permission;
+        if (!auto && perm !== 'granted') {
+          perm = await dirStatus.handle.requestPermission({ mode: 'readwrite' });
+        }
+        if (perm === 'granted') {
+          const fileHandle = await dirStatus.handle.getFileHandle(filename, { create: true });
+          const writable = await fileHandle.createWritable();
+          await writable.write(jsonContent);
+          await writable.close();
+          writtenToFolder = true;
+
+          // Rotation stricte sur maxBackups fichiers dans le dossier local
+          const folderFiles = [];
+          for await (const [name, handle] of dirStatus.handle.entries()) {
+            if (handle.kind === 'file' && name.startsWith('labopocket_backup_') && name.endsWith('.json')) {
+              folderFiles.push(name);
+            }
+          }
+          folderFiles.sort().reverse();
+          for (let i = maxBackups; i < folderFiles.length; i++) {
+            await dirStatus.handle.removeEntry(folderFiles[i]);
+          }
+        }
+      } catch (err) {
+        folderError = err.message;
+      }
+    }
+
+    return { filename, writtenToFolder, folderError, dirName: dirStatus.dirName };
+  }
+
+  async listLocalBackups() {
+    const internal = (await this.getAll(STORES.LOCAL_BACKUPS)).sort(
+      (a, b) => new Date(b.createdAt) - new Date(a.createdAt)
+    );
+
+    const folderFiles = [];
+    const dirStatus = await this.getBackupDirectoryStatus();
+    if (dirStatus.configured && dirStatus.handle && dirStatus.permission === 'granted') {
+      try {
+        for await (const [name, handle] of dirStatus.handle.entries()) {
+          if (handle.kind === 'file' && name.endsWith('.json')) {
+            const f = await handle.getFile();
+            folderFiles.push({
+              name,
+              sizeBytes: f.size,
+              lastModified: new Date(f.lastModified).toISOString()
+            });
+          }
+        }
+        folderFiles.sort((a, b) => b.name.localeCompare(a.name));
+      } catch (e) {
+        // Ignore si dossier inaccessible
+      }
+    }
+
+    return { internal, folderFiles, dirStatus };
+  }
+
+  async restoreFromFolderFile(filename) {
+    const dirStatus = await this.getBackupDirectoryStatus();
+    if (!dirStatus.configured || !dirStatus.handle) {
+      throw new Error('Aucun dossier de sauvegarde configuré.');
+    }
+    const granted = await this.requestBackupDirectoryPermission();
+    if (!granted) {
+      throw new Error('Permission d’accès au dossier refusée.');
+    }
+    const fileHandle = await dirStatus.handle.getFileHandle(filename);
+    const file = await fileHandle.getFile();
+    const text = await file.text();
+    return this.importFullBackupJson(text, { merge: false });
+  }
+
+  async restoreFromInternalBackup(backupId) {
+    const snap = await this.getById(STORES.LOCAL_BACKUPS, backupId);
+    if (!snap || !snap.content) throw new Error('Sauvegarde introuvable.');
+    return this.importFullBackupJson(snap.content, { merge: false });
+  }
+
+  async importFullBackupJson(jsonString, { merge = false } = {}) {
+    let data;
+    try {
+      data = JSON.parse(jsonString);
+    } catch (e) {
+      throw new Error('Le fichier sélectionné n’est pas un fichier JSON valide.');
+    }
+
+    if (!data || typeof data !== 'object' || (!Array.isArray(data.catalogue_medicaments) && !Array.isArray(data.annuaire_praticiens))) {
+      throw new Error('Format de sauvegarde LaboPocket Pro non reconnu.');
+    }
+
+    if (!merge) {
+      await Promise.all([
+        this._clearStore(STORES.MEDICATIONS),
+        this._clearStore(STORES.PRACTITIONERS),
+        this._clearStore(STORES.MOVEMENTS),
+        this._clearStore(STORES.LABS),
+        this._clearStore(STORES.LAB_CATALOG),
+        this._clearStore(STORES.SYNC_QUEUE)
+      ]);
+    }
+
+    if (Array.isArray(data.profil_delegue) && data.profil_delegue.length > 0 && !merge) {
+      await this._putLocal(STORES.PROFILE, data.profil_delegue[0]);
+    }
+    if (Array.isArray(data.laboratoires)) {
+      for (const lab of data.laboratoires) await this._putLocal(STORES.LABS, lab);
+    }
+    if (Array.isArray(data.referentiel_medicaments)) {
+      for (const ref of data.referentiel_medicaments) await this._putLocal(STORES.LAB_CATALOG, ref);
+    }
+    if (Array.isArray(data.catalogue_medicaments)) {
+      for (const med of data.catalogue_medicaments) await this._putLocal(STORES.MEDICATIONS, med);
+    }
+    if (Array.isArray(data.annuaire_praticiens)) {
+      for (const p of data.annuaire_praticiens) await this._putLocal(STORES.PRACTITIONERS, p);
+    }
+    if (Array.isArray(data.mouvements_stock)) {
+      for (const mov of data.mouvements_stock) await this._putLocal(STORES.MOVEMENTS, mov);
+    }
+    if (data.activeLabId) {
+      await this._putLocal(STORES.META, { key: 'active_lab_id', value: data.activeLabId });
+    }
+
+    await this._notifySyncChange();
+    return {
+      medications: (data.catalogue_medicaments || []).length,
+      practitioners: (data.annuaire_praticiens || []).length,
+      movements: (data.mouvements_stock || []).length,
+      labs: (data.laboratoires || []).length
+    };
   }
 
   // ==================== STATUT STOCK & ALERTES ====================
@@ -616,8 +1100,11 @@ class LaboDB {
       this._clearStore(STORES.MEDICATIONS),
       this._clearStore(STORES.PRACTITIONERS),
       this._clearStore(STORES.MOVEMENTS),
+      this._clearStore(STORES.LABS),
+      this._clearStore(STORES.LAB_CATALOG),
       this._clearStore(STORES.SYNC_QUEUE)
     ]);
+    await this._putLocal(STORES.META, { key: 'active_lab_id', value: '' });
     await this._putLocal(STORES.PROFILE, { ...DEFAULT_PROFILE });
     await this._notifySyncChange();
   }
@@ -658,6 +1145,27 @@ class LaboDB {
       signatureBase64: ''
     };
     await this._putLocal(STORES.PROFILE, profile);
+
+    const demoLabs = [
+      { id: 'lab_medipharma', nom: 'Laboratoires MEDIPHARMA', code: 'MDP', notes: 'Gamme Cardio, Antibiothérapie, Gastro & Dentaire' },
+      { id: 'lab_sanofi', nom: 'SANOFI — Division Ville', code: 'SNF', notes: 'Gamme Antalgie, Diabétologie & Cardiovasculaire' }
+    ];
+    for (const l of demoLabs) {
+      await this._putLocal(STORES.LABS, l);
+    }
+    await this._putLocal(STORES.META, { key: 'active_lab_id', value: 'lab_medipharma' });
+
+    const demoRefMeds = [
+      { id: 'ref_1', laboId: 'lab_medipharma', nomCommercial: 'CARDIOVAL 80 mg', dci: 'Valsartan', dosage: '80 mg', formeGalenique: 'Comprimé', conditionnement: 'Boîte de 28', codeBarre: '3400930001122', seuilAlerteStock: 10 },
+      { id: 'ref_2', laboId: 'lab_medipharma', nomCommercial: 'AMOXIPRO 1 g', dci: 'Amoxicilline', dosage: '1 g', formeGalenique: 'Comprimé', conditionnement: 'Boîte de 12', codeBarre: '3400930002244', seuilAlerteStock: 10 },
+      { id: 'ref_3', laboId: 'lab_medipharma', nomCommercial: 'GASTROZEN 20 mg', dci: 'Oméprazole', dosage: '20 mg', formeGalenique: 'Gélule', conditionnement: 'Boîte de 14', codeBarre: '3400930005500', seuilAlerteStock: 12 },
+      { id: 'ref_4', laboId: 'lab_medipharma', nomCommercial: 'DENTASEPT 0,12 %', dci: 'Chlorhexidine', dosage: '0,12 %', formeGalenique: 'Sirop', conditionnement: 'Flacon 200 ml', codeBarre: '3400930006622', seuilAlerteStock: 8 },
+      { id: 'ref_5', laboId: 'lab_sanofi', nomCommercial: 'DIABNORM 850 mg', dci: 'Metformine', dosage: '850 mg', formeGalenique: 'Comprimé', conditionnement: 'Boîte de 30', codeBarre: '3400930003366', seuilAlerteStock: 10 },
+      { id: 'ref_6', laboId: 'lab_sanofi', nomCommercial: 'ALGIKALM 50 mg', dci: 'Kétoprofène', dosage: '50 mg', formeGalenique: 'Gélule', conditionnement: 'Boîte de 20', codeBarre: '3400930004488', seuilAlerteStock: 10 }
+    ];
+    for (const r of demoRefMeds) {
+      await this._putLocal(STORES.LAB_CATALOG, r);
+    }
 
     const meds = [
       {

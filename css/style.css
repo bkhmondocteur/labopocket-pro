@@ -1239,6 +1239,45 @@ button, input, select, textarea {
   max-width: 720px;
 }
 
+.modal-xl {
+  max-width: 860px;
+}
+
+.settings-section-card {
+  padding: 0.9rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: #F8FAFC;
+}
+
+.settings-sub-title {
+  margin: 0 0 0.6rem;
+  font-size: 0.9rem;
+  color: var(--navy);
+}
+
+.settings-scroll-list {
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.file-btn-label {
+  cursor: pointer;
+}
+
+.checkbox-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.83rem;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.checkbox-inline input {
+  width: auto;
+}
+
 .modal-header {
   padding: 0.95rem 1.15rem;
   background: var(--navy);

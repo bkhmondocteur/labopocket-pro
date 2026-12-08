@@ -11,6 +11,11 @@
     medications: [],
     practitioners: [],
     movements: [],
+    laboratories: [],
+    activeLabId: '',
+    settingsLabId: '',
+    labCatalog: [],
+    activeLabCatalog: [],
     stockFilter: 'all',
     stockSearch: '',
     pracProfessionFilter: 'Tous',
@@ -72,16 +77,27 @@
   // ==================== NAVIGATION & CHARGEMENT DONNÉES ====================
 
   async function refreshAllData() {
-    const [profile, medications, practitioners, movements] = await Promise.all([
+    const [profile, medications, practitioners, movements, laboratories, activeLabId] = await Promise.all([
       window.LaboDB.getProfile(),
       window.LaboDB.getMedications(),
       window.LaboDB.getPractitioners(),
-      window.LaboDB.getMovements()
+      window.LaboDB.getMovements(),
+      window.LaboDB.getLaboratories(),
+      window.LaboDB.getActiveLaboratoryId()
     ]);
     state.profile = profile;
     state.medications = medications;
     state.practitioners = practitioners;
     state.movements = movements;
+    state.laboratories = laboratories;
+    state.activeLabId = activeLabId;
+    if (!state.settingsLabId || !laboratories.some((l) => l.id === state.settingsLabId)) {
+      state.settingsLabId = activeLabId || laboratories[0]?.id || '';
+    }
+    state.labCatalog = state.settingsLabId ? await window.LaboDB.getLabCatalog(state.settingsLabId) : [];
+    state.activeLabCatalog = state.activeLabId
+      ? await window.LaboDB.getLabCatalog(state.activeLabId)
+      : await window.LaboDB.getLabCatalog(null);
 
     renderHeaderProfile();
     renderDashboard();
@@ -90,6 +106,9 @@
     renderDistribution();
     populateReportFilterDropdowns();
     renderReports();
+    renderSettingsLabsTab();
+    renderSettingsPractitionersTab();
+    await renderSettingsBackupTab();
   }
 
   function switchView(viewName) {
@@ -449,6 +468,18 @@
     } else {
       existingGroup.classList.add('hidden');
       fieldsGroup.classList.remove('hidden');
+
+      const labPicker = document.getElementById('med-lab-catalog-select');
+      const labPickerGroup = document.getElementById('med-lab-picker-group');
+      if (labPicker && labPickerGroup) {
+        labPicker.innerHTML =
+          `<option value="">— Saisie libre ou choisir dans la base du laboratoire —</option>` +
+          state.activeLabCatalog
+            .map((item) => `<option value="${esc(item.id)}">${esc(item.nomCommercial)} (${esc(item.dci)} ${esc(item.dosage)})</option>`)
+            .join('');
+        labPickerGroup.classList.toggle('hidden', Boolean(editId) || state.activeLabCatalog.length === 0);
+      }
+
       const med = editId ? state.medications.find((m) => m.id === editId) : null;
       if (med) {
         document.getElementById('med-nom').value = med.nomCommercial;
@@ -1121,7 +1152,213 @@
 
     switchProfileTab(tabName);
     renderFirebaseStatusBox(await window.LaboDB.getSyncStatus());
+    renderSettingsLabsTab();
+    renderSettingsPractitionersTab();
+    await renderSettingsBackupTab();
     openModal('modal-profile');
+  }
+
+  // ==================== RÉGLAGES : BASES LABOS, PRATICIENS & SAUVEGARDE ====================
+
+  function parseSpreadsheetOrJsonFile(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Impossible de lire le fichier sélectionné.'));
+
+      if (/\.json$/i.test(file.name)) {
+        reader.onload = () => {
+          try {
+            const parsed = JSON.parse(reader.result);
+            resolve(Array.isArray(parsed) ? parsed : parsed.items || parsed.data || []);
+          } catch (e) {
+            reject(new Error('Fichier JSON invalide.'));
+          }
+        };
+        reader.readAsText(file);
+        return;
+      }
+
+      if (typeof XLSX === 'undefined') {
+        reject(new Error('Bibliothèque SheetJS (xlsx) indisponible hors-ligne pour lire ce tableur.'));
+        return;
+      }
+
+      reader.onload = (e) => {
+        try {
+          const wb = XLSX.read(new Uint8Array(e.target.result), { type: 'array' });
+          const firstSheet = wb.Sheets[wb.SheetNames[0]];
+          const rows = XLSX.utils.sheet_to_json(firstSheet, { defval: '' });
+          resolve(rows);
+        } catch (err) {
+          reject(new Error('Impossible de lire le fichier Excel/CSV : ' + err.message));
+        }
+      };
+      reader.readAsArrayBuffer(file);
+    });
+  }
+
+  function pickCol(row, candidates) {
+    const keys = Object.keys(row);
+    for (const c of candidates) {
+      const matchKey = keys.find((k) => k.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').includes(c));
+      if (matchKey && String(row[matchKey]).trim() !== '') {
+        return String(row[matchKey]).trim();
+      }
+    }
+    return '';
+  }
+
+  function renderSettingsLabsTab() {
+    const sel = document.getElementById('settings-lab-select');
+    const listEl = document.getElementById('settings-lab-catalog-list');
+    const countEl = document.getElementById('lab-catalog-count');
+    if (!sel || !listEl) return;
+
+    if (state.laboratories.length === 0) {
+      sel.innerHTML = '<option value="">Aucun laboratoire configuré — créez-en un à droite</option>';
+      countEl.textContent = '0';
+      listEl.innerHTML = `<div class="empty-state-mini">Créez votre premier laboratoire ci-dessus pour constituer sa base de médicaments.</div>`;
+      return;
+    }
+
+    sel.innerHTML = state.laboratories
+      .map((l) => {
+        const isActive = l.id === state.activeLabId;
+        return `<option value="${esc(l.id)}">${esc(l.nom)}${isActive ? ' ★ (Actif)' : ''}</option>`;
+      })
+      .join('');
+    sel.value = state.settingsLabId || state.laboratories[0].id;
+
+    countEl.textContent = state.labCatalog.length;
+    if (state.labCatalog.length === 0) {
+      listEl.innerHTML = `<div class="empty-state-mini">Aucun médicament dans la base de ce laboratoire. Importez un fichier Excel/CSV ou ajoutez une référence ci-dessus.</div>`;
+      return;
+    }
+
+    listEl.innerHTML = state.labCatalog
+      .map(
+        (item) => `
+      <div class="compact-item">
+        <div class="compact-item-main">
+          <div class="compact-item-title">${esc(item.nomCommercial)} (${esc(item.dosage || '—')})</div>
+          <div class="compact-item-sub">${esc(item.dci || 'DCI -')} • ${esc(item.formeGalenique)} • ${esc(item.conditionnement)}${
+          item.codeBarre ? ` • EAN : ${esc(item.codeBarre)}` : ''
+        }</div>
+        </div>
+        <div class="card-actions-row">
+          <button type="button" class="btn btn-gold btn-xs" data-labmed-to-stock="${esc(item.id)}">+ Stock</button>
+          <button type="button" class="btn btn-danger-outline btn-xs" data-labmed-del="${esc(item.id)}">&times;</button>
+        </div>
+      </div>`
+      )
+      .join('');
+  }
+
+  function renderSettingsPractitionersTab() {
+    const statsEl = document.getElementById('settings-prac-stats');
+    const listEl = document.getElementById('settings-practitioners-list');
+    if (!statsEl || !listEl) return;
+
+    const doctors = state.practitioners.filter((p) => p.profession === 'Médecin').length;
+    const pharmacists = state.practitioners.filter((p) => p.profession === 'Pharmacien').length;
+    const dentists = state.practitioners.filter((p) => p.profession === 'Dentiste').length;
+
+    statsEl.innerHTML = `
+      <div class="stat-metric"><span class="stat-num">${doctors}</span><span class="stat-desc">Médecins</span></div>
+      <div class="stat-metric"><span class="stat-num">${pharmacists}</span><span class="stat-desc">Pharmaciens</span></div>
+      <div class="stat-metric"><span class="stat-num">${dentists}</span><span class="stat-desc">Dentistes</span></div>
+    `;
+
+    if (state.practitioners.length === 0) {
+      listEl.innerHTML = `<div class="empty-state-mini">Aucun praticien enregistré. Importez un fichier Excel/CSV ou ajoutez un praticien.</div>`;
+      return;
+    }
+
+    listEl.innerHTML = state.practitioners
+      .map(
+        (p) => `
+      <div class="compact-item">
+        <div class="compact-item-main">
+          <div class="compact-item-title">${esc(p.titre)} ${esc(p.nomComplet)}</div>
+          <div class="compact-item-sub">${esc(p.profession)} • ${esc(p.specialite)} — ${esc(p.lieuExercice)}</div>
+        </div>
+        <button type="button" class="btn btn-danger-outline btn-xs" data-settings-prac-del="${esc(p.id)}">&times;</button>
+      </div>`
+      )
+      .join('');
+  }
+
+  async function renderSettingsBackupTab() {
+    const statusBox = document.getElementById('backup-folder-status-box');
+    const listEl = document.getElementById('backup-list-container');
+    const autoChk = document.getElementById('chk-auto-backup');
+    if (!statusBox || !listEl) return;
+
+    autoChk.checked = await window.LaboDB.isAutoBackupEnabled();
+    const { internal, folderFiles, dirStatus } = await window.LaboDB.listLocalBackups();
+
+    if (dirStatus.configured) {
+      const permText =
+        dirStatus.permission === 'granted'
+          ? 'Accès actif'
+          : 'Cliquez sur « Sauvegarder maintenant » pour réautoriser l’accès au dossier';
+      statusBox.innerHTML = `<strong>Dossier local sélectionné :</strong> <code>${esc(dirStatus.dirName)}</code><br>Statut : ${esc(permText)}`;
+    } else if (dirStatus.supported) {
+      statusBox.innerHTML = `<strong>Aucun dossier physique sélectionné.</strong> Cliquez sur « Choisir / Créer dossier de sauvegarde » pour stocker vos sauvegardes directement sur votre disque, ou utilisez les instantanés du navigateur ci-dessous.`;
+    } else {
+      statusBox.innerHTML = `<strong>Mode navigateur :</strong> la sélection directe de dossier disque n’est pas disponible sur ce navigateur. Les instantanés rotatifs (5 max) et l’export/import de fichier <code>.json</code> sont pleinement actifs.`;
+    }
+
+    const htmlParts = [];
+    if (folderFiles.length > 0) {
+      htmlParts.push(`<div class="compact-item-sub" style="font-weight:700;color:var(--navy);">Fichiers du dossier « ${esc(dirStatus.dirName)} »</div>`);
+      folderFiles.forEach((f) => {
+        const kb = (f.sizeBytes / 1024).toFixed(1);
+        htmlParts.push(`
+          <div class="compact-item">
+            <div class="compact-item-main">
+              <div class="compact-item-title">${esc(f.name)}</div>
+              <div class="compact-item-sub">${window.LaboReports.formatDateTime(f.lastModified)} • ${kb} Ko</div>
+            </div>
+            <button type="button" class="btn btn-gold btn-xs" data-restore-folder-file="${esc(f.name)}">Restaurer</button>
+          </div>`);
+      });
+    }
+
+    if (internal.length > 0) {
+      htmlParts.push(`<div class="compact-item-sub" style="font-weight:700;color:var(--navy);margin-top:0.35rem;">Instantanés locaux intégrés (5 derniers)</div>`);
+      internal.forEach((snap) => {
+        const kb = (snap.sizeBytes / 1024).toFixed(1);
+        htmlParts.push(`
+          <div class="compact-item">
+            <div class="compact-item-main">
+              <div class="compact-item-title">${esc(snap.filename)} ${snap.auto ? '(Auto)' : ''}</div>
+              <div class="compact-item-sub">${window.LaboReports.formatDateTime(snap.createdAt)} • ${kb} Ko</div>
+            </div>
+            <div class="card-actions-row">
+              <button type="button" class="btn btn-outline btn-xs" data-download-internal-bkp="${esc(snap.id)}">Télécharger</button>
+              <button type="button" class="btn btn-gold btn-xs" data-restore-internal-bkp="${esc(snap.id)}">Restaurer</button>
+            </div>
+          </div>`);
+      });
+    }
+
+    listEl.innerHTML =
+      htmlParts.length > 0
+        ? htmlParts.join('')
+        : `<div class="empty-state-mini">Aucune sauvegarde enregistrée pour le moment. Cliquez sur « Sauvegarder maintenant ».</div>`;
+  }
+
+  function downloadTextFile(filename, content, mimeType = 'application/json') {
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   function switchProfileTab(tabName) {
@@ -1229,6 +1466,18 @@
     });
 
     document.getElementById('med-supply-mode').addEventListener('change', syncMedicationModalFields);
+    document.getElementById('med-lab-catalog-select').addEventListener('change', (e) => {
+      const ref = state.activeLabCatalog.find((x) => x.id === e.target.value);
+      if (!ref) return;
+      document.getElementById('med-nom').value = ref.nomCommercial;
+      document.getElementById('med-dci').value = ref.dci;
+      document.getElementById('med-dosage').value = ref.dosage;
+      if (ref.formeGalenique) document.getElementById('med-forme').value = ref.formeGalenique;
+      document.getElementById('med-cond').value = ref.conditionnement;
+      document.getElementById('med-barcode').value = ref.codeBarre;
+      document.getElementById('med-threshold').value = ref.seuilAlerteStock || 10;
+      document.getElementById('med-lot').focus();
+    });
     document.getElementById('form-medication').addEventListener('submit', handleSaveMedicationForm);
 
     // Scanner Stock, Formulaire Médicament et Distribution
@@ -1559,6 +1808,314 @@
       closeModal('modal-profile');
       showToast('Base locale réinitialisée.', 'info');
     });
+
+    // Réglages — Laboratoires & Base Médicaments par Labo
+    document.getElementById('settings-lab-select').addEventListener('change', async (e) => {
+      state.settingsLabId = e.target.value;
+      state.labCatalog = state.settingsLabId ? await window.LaboDB.getLabCatalog(state.settingsLabId) : [];
+      renderSettingsLabsTab();
+    });
+
+    document.getElementById('btn-create-lab').addEventListener('click', async () => {
+      const inp = document.getElementById('settings-new-lab-name');
+      try {
+        const created = await window.LaboDB.saveLaboratory({ nom: inp.value });
+        inp.value = '';
+        state.settingsLabId = created.id;
+        await refreshAllData();
+        showToast(`Laboratoire « ${created.nom} » créé.`, 'success');
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+
+    document.getElementById('btn-set-active-lab').addEventListener('click', async () => {
+      if (!state.settingsLabId) return;
+      await window.LaboDB.setActiveLaboratoryId(state.settingsLabId);
+      await refreshAllData();
+      showToast('Laboratoire actif mis à jour.', 'success');
+    });
+
+    document.getElementById('btn-delete-lab').addEventListener('click', async () => {
+      if (!state.settingsLabId) return;
+      if (!window.confirm('Supprimer ce laboratoire et son catalogue de référence ?')) return;
+      await window.LaboDB.deleteLaboratory(state.settingsLabId);
+      state.settingsLabId = '';
+      await refreshAllData();
+      showToast('Laboratoire supprimé.', 'info');
+    });
+
+    document.getElementById('form-add-lab-med').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        if (!state.settingsLabId) throw new Error('Créez ou sélectionnez d’abord un laboratoire.');
+        await window.LaboDB.saveLabCatalogItem({
+          laboId: state.settingsLabId,
+          nomCommercial: document.getElementById('labmed-nom').value,
+          dci: document.getElementById('labmed-dci').value,
+          dosage: document.getElementById('labmed-dosage').value,
+          formeGalenique: document.getElementById('labmed-forme').value,
+          conditionnement: document.getElementById('labmed-cond').value,
+          codeBarre: document.getElementById('labmed-barcode').value
+        });
+        e.target.reset();
+        document.getElementById('labmed-forme').value = 'Comprimé';
+        await refreshAllData();
+        showToast('Médicament ajouté à la base du laboratoire.', 'success');
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+
+    document.getElementById('settings-lab-catalog-list').addEventListener('click', async (e) => {
+      const toStockBtn = e.target.closest('[data-labmed-to-stock]');
+      const delBtn = e.target.closest('[data-labmed-del]');
+      if (toStockBtn) {
+        const item = state.labCatalog.find((x) => x.id === toStockBtn.dataset.labmedToStock);
+        if (!item) return;
+        closeModal('modal-profile');
+        openMedicationModal('new_or_edit', '');
+        document.getElementById('med-nom').value = item.nomCommercial;
+        document.getElementById('med-dci').value = item.dci;
+        document.getElementById('med-dosage').value = item.dosage;
+        if (item.formeGalenique) document.getElementById('med-forme').value = item.formeGalenique;
+        document.getElementById('med-cond').value = item.conditionnement;
+        document.getElementById('med-barcode').value = item.codeBarre;
+        document.getElementById('med-threshold').value = item.seuilAlerteStock || 10;
+        document.getElementById('med-lot').focus();
+      } else if (delBtn) {
+        await window.LaboDB.deleteLabCatalogItem(delBtn.dataset.labmedDel);
+        await refreshAllData();
+        showToast('Référence retirée du catalogue laboratoire.', 'info');
+      }
+    });
+
+    document.getElementById('btn-dl-lab-template').addEventListener('click', () => {
+      if (typeof XLSX === 'undefined') {
+        showToast('SheetJS indisponible hors-ligne.', 'error');
+        return;
+      }
+      const ws = XLSX.utils.aoa_to_sheet([
+        ['Nom Commercial', 'DCI', 'Dosage', 'Forme Galénique', 'Conditionnement', 'Code-barres', 'Seuil Alerte'],
+        ['EXEMPLE-MED 500 mg', 'Paracétamol', '500 mg', 'Comprimé', 'Boîte de 16', '3400930009999', 10]
+      ]);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Catalogue_Labo');
+      XLSX.writeFile(wb, 'Modele_Base_Medicaments_Labo.xlsx');
+    });
+
+    document.getElementById('btn-export-lab-meds').addEventListener('click', () => {
+      if (typeof XLSX === 'undefined') {
+        showToast('SheetJS indisponible hors-ligne.', 'error');
+        return;
+      }
+      const lab = state.laboratories.find((l) => l.id === state.settingsLabId);
+      const rows = state.labCatalog.map((m) => ({
+        'Nom Commercial': m.nomCommercial,
+        DCI: m.dci,
+        Dosage: m.dosage,
+        'Forme Galénique': m.formeGalenique,
+        Conditionnement: m.conditionnement,
+        'Code-barres': m.codeBarre,
+        'Seuil Alerte': m.seuilAlerteStock
+      }));
+      const ws = XLSX.utils.json_to_sheet(rows);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Catalogue');
+      XLSX.writeFile(wb, `Base_Medicaments_${(lab?.nom || 'Labo').replace(/\W+/g, '_')}.xlsx`);
+    });
+
+    document.getElementById('input-import-lab-meds').addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      e.target.value = '';
+      if (!file) return;
+      try {
+        if (!state.settingsLabId) throw new Error('Sélectionnez ou créez d’abord un laboratoire.');
+        const rawRows = await parseSpreadsheetOrJsonFile(file);
+        const mapped = rawRows.map((r) => ({
+          nomCommercial: pickCol(r, ['nom commercial', 'nom', 'medicament', 'produit', 'specialite']),
+          dci: pickCol(r, ['dci', 'molecule', 'substance']),
+          dosage: pickCol(r, ['dosage', 'dose']),
+          formeGalenique: pickCol(r, ['forme', 'galenique']) || 'Comprimé',
+          conditionnement: pickCol(r, ['conditionnement', 'boite', 'flacon', 'presentation']) || 'Boîte',
+          codeBarre: pickCol(r, ['code', 'ean', 'gtin', 'cip', 'barcode']),
+          seuilAlerteStock: Number(pickCol(r, ['seuil', 'alerte'])) || 10
+        }));
+        const res = await window.LaboDB.importLabCatalogItems(state.settingsLabId, mapped);
+        await refreshAllData();
+        showToast(`Base labo importée : ${res.imported} ajouté(s), ${res.updated} mis à jour.`, 'success');
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+
+    // Réglages — Base Praticiens (Médecins, Pharmaciens, Dentistes)
+    document.getElementById('btn-dl-prac-template').addEventListener('click', () => {
+      if (typeof XLSX === 'undefined') {
+        showToast('SheetJS indisponible hors-ligne.', 'error');
+        return;
+      }
+      const ws = XLSX.utils.aoa_to_sheet([
+        ['Titre', 'Nom Complet', 'Profession', 'Spécialité', 'Lieu d\'exercice', 'Téléphone', 'Notes'],
+        ['Dr.', 'Salah Mansour', 'Médecin', 'Cardiologue', 'Cabinet El Manar — Tunis', '+216 71 000 111', ''],
+        ['Pharm.', 'Amel Tounsi', 'Pharmacien', 'Officine', 'Pharmacie Centrale — Sfax', '+216 74 000 222', ''],
+        ['Dr.', 'Rami Haddad', 'Dentiste', 'Chirurgien-dentiste', 'Clinique Dentaire — Sousse', '+216 73 000 333', '']
+      ]);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Praticiens');
+      XLSX.writeFile(wb, 'Modele_Base_Praticiens.xlsx');
+    });
+
+    document.getElementById('btn-export-prac-excel').addEventListener('click', () => {
+      if (typeof XLSX === 'undefined') {
+        showToast('SheetJS indisponible hors-ligne.', 'error');
+        return;
+      }
+      const rows = state.practitioners.map((p) => ({
+        Titre: p.titre,
+        'Nom Complet': p.nomComplet,
+        Profession: p.profession,
+        Spécialité: p.specialite,
+        "Lieu d'exercice": p.lieuExercice,
+        Téléphone: p.telephone,
+        Notes: p.notes
+      }));
+      const ws = XLSX.utils.json_to_sheet(rows);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Praticiens');
+      XLSX.writeFile(wb, `Base_Praticiens_${todayInputValue()}.xlsx`);
+    });
+
+    document.getElementById('input-import-practitioners').addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      e.target.value = '';
+      if (!file) return;
+      try {
+        const rawRows = await parseSpreadsheetOrJsonFile(file);
+        const replace = document.getElementById('chk-replace-practitioners').checked;
+        const mapped = rawRows.map((r) => ({
+          titre: pickCol(r, ['titre', 'civilite']),
+          nomComplet: pickCol(r, ['nom complet', 'nom', 'praticien', 'docteur']),
+          profession: pickCol(r, ['profession', 'categorie', 'type']) || 'Médecin',
+          specialite: pickCol(r, ['specialite', 'discipline']),
+          lieuExercice: pickCol(r, ['lieu', 'adresse', 'etablissement', 'cabinet', 'ville']),
+          telephone: pickCol(r, ['telephone', 'tel', 'gsm', 'mobile']),
+          notes: pickCol(r, ['note', 'remarque', 'commentaire'])
+        }));
+        const res = await window.LaboDB.importPractitioners(mapped, { replace });
+        await refreshAllData();
+        showToast(`Base praticiens importée : ${res.imported} ajouté(s), ${res.updated} mis à jour.`, 'success');
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+
+    document.getElementById('btn-add-prac-from-settings').addEventListener('click', () => {
+      closeModal('modal-profile');
+      openPractitionerModal('', false);
+    });
+
+    document.getElementById('settings-practitioners-list').addEventListener('click', async (e) => {
+      const delBtn = e.target.closest('[data-settings-prac-del]');
+      if (!delBtn) return;
+      await window.LaboDB.deletePractitioner(delBtn.dataset.settingsPracDel);
+      await refreshAllData();
+      showToast('Praticien supprimé de l’annuaire.', 'info');
+    });
+
+    // Réglages — Sauvegarde Locale (Dossier) & Restauration
+    document.getElementById('btn-choose-backup-dir').addEventListener('click', async () => {
+      try {
+        const res = await window.LaboDB.chooseBackupDirectory();
+        await renderSettingsBackupTab();
+        showToast(`Dossier « ${res.dirName} » configuré et sauvegardé (${res.filename}).`, 'success');
+      } catch (err) {
+        showToast(err.message, 'warn');
+      }
+    });
+
+    document.getElementById('btn-backup-now').addEventListener('click', async () => {
+      try {
+        const res = await window.LaboDB.runLocalBackup({ auto: false });
+        await renderSettingsBackupTab();
+        showToast(
+          res.writtenToFolder
+            ? `Sauvegarde enregistrée dans « ${res.dirName} » (${res.filename}).`
+            : `Instantané local enregistré (${res.filename}).`,
+          'success'
+        );
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+
+    document.getElementById('btn-download-backup-json').addEventListener('click', async () => {
+      const content = await window.LaboDB.exportFullBackupJson();
+      const stamp = todayInputValue().replace(/-/g, '');
+      downloadTextFile(`LaboPocket_Sauvegarde_${stamp}.json`, content);
+      showToast('Fichier de sauvegarde JSON téléchargé.', 'success');
+    });
+
+    document.getElementById('btn-clear-backup-dir').addEventListener('click', async () => {
+      await window.LaboDB.clearBackupDirectory();
+      await renderSettingsBackupTab();
+      showToast('Dossier local détaché.', 'info');
+    });
+
+    document.getElementById('chk-auto-backup').addEventListener('change', async (e) => {
+      await window.LaboDB.setAutoBackupEnabled(e.target.checked);
+      showToast(
+        e.target.checked
+          ? 'Sauvegarde automatique activée après chaque mouvement.'
+          : 'Sauvegarde automatique désactivée.',
+        'info'
+      );
+    });
+
+    document.getElementById('input-restore-backup-json').addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      e.target.value = '';
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const merge = document.getElementById('chk-restore-merge').checked;
+        const stats = await window.LaboDB.importFullBackupJson(text, { merge });
+        await refreshAllData();
+        showToast(
+          `Restauration réussie : ${stats.medications} produit(s), ${stats.practitioners} praticien(s), ${stats.movements} mouvement(s).`,
+          'success'
+        );
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+
+    document.getElementById('backup-list-container').addEventListener('click', async (e) => {
+      const restoreFolder = e.target.closest('[data-restore-folder-file]');
+      const restoreInternal = e.target.closest('[data-restore-internal-bkp]');
+      const dlInternal = e.target.closest('[data-download-internal-bkp]');
+
+      try {
+        if (restoreFolder) {
+          const fname = restoreFolder.dataset.restoreFolderFile;
+          if (!window.confirm(`Restaurer la base depuis « ${fname} » ?`)) return;
+          const stats = await window.LaboDB.restoreFromFolderFile(fname);
+          await refreshAllData();
+          showToast(`Restauration depuis dossier réussie (${stats.medications} produit(s)).`, 'success');
+        } else if (restoreInternal) {
+          const id = restoreInternal.dataset.restoreInternalBkp;
+          if (!window.confirm('Restaurer la base depuis cet instantané ?')) return;
+          const stats = await window.LaboDB.restoreFromInternalBackup(id);
+          await refreshAllData();
+          showToast(`Restauration réussie (${stats.medications} produit(s), ${stats.practitioners} praticien(s)).`, 'success');
+        } else if (dlInternal) {
+          const snap = await window.LaboDB.getById(window.LABO_STORES.LOCAL_BACKUPS, dlInternal.dataset.downloadInternalBkp);
+          if (snap) downloadTextFile(snap.filename, snap.content);
+        }
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
   }
 
   let deferredInstallPrompt = null;
@@ -1594,27 +2151,36 @@
   // ==================== DÉMARRAGE ====================
 
   async function bootstrap() {
-    if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.register('./sw.js').catch(() => {});
-    }
-    setupPWAInstall();
+    try {
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('./sw.js').catch(() => {});
+      }
+      setupPWAInstall();
 
-    await window.LaboDB.init();
-    window.LaboDB.onSyncStatusChange(updateSyncPill);
+      await window.LaboDB.init();
+      window.LaboDB.onSyncStatusChange(updateSyncPill);
 
-    initReportControls();
-    initSignaturePad();
-    bindEvents();
+      initReportControls();
+      initSignaturePad();
+      bindEvents();
 
-    await refreshAllData();
-    updateSyncPill(await window.LaboDB.getSyncStatus());
+      await refreshAllData();
+      updateSyncPill(await window.LaboDB.getSyncStatus());
 
-    // Support des raccourcis PWA (#distribution, #stock, #reports)
-    const hash = window.location.hash.replace('#', '');
-    if (['dashboard', 'stock', 'distribution', 'practitioners', 'reports'].includes(hash)) {
-      switchView(hash);
+      // Support des raccourcis PWA (#distribution, #stock, #reports)
+      const hash = window.location.hash.replace('#', '');
+      if (['dashboard', 'stock', 'distribution', 'practitioners', 'reports'].includes(hash)) {
+        switchView(hash);
+      }
+    } catch (err) {
+      console.error('Erreur initialisation LaboPocket Pro:', err);
+      showToast(`Erreur d'initialisation : ${err.message}`, 'error');
     }
   }
 
-  document.addEventListener('DOMContentLoaded', bootstrap);
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', bootstrap);
+  } else {
+    bootstrap();
+  }
 })();
