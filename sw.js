@@ -3,7 +3,7 @@
  * Gère le cache applicatif complet et la disponibilité hors-ligne des ressources critiques.
  */
 
-const CACHE_NAME = 'labopocket-pro-v1.0.5';
+const CACHE_NAME = 'labopocket-pro-v1.0.6';
 
 const LOCAL_ASSETS = [
   './',
@@ -80,22 +80,18 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Stratégie Cache-First avec rafraîchissement réseau en arrière-plan pour les assets statiques locaux
+  // Stratégie Network-First avec repli cache hors-ligne pour les ressources locales (garantit la fraîcheur des mises à jour)
   if (url.origin === self.location.origin) {
     event.respondWith(
-      caches.match(request).then((cachedResponse) => {
-        const networkFetch = fetch(request)
-          .then((networkResponse) => {
-            if (networkResponse && networkResponse.ok) {
-              const clone = networkResponse.clone();
-              caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
-            }
-            return networkResponse;
-          })
-          .catch(() => cachedResponse);
-
-        return cachedResponse || networkFetch;
-      })
+      fetch(request)
+        .then((networkResponse) => {
+          if (networkResponse && networkResponse.ok) {
+            const clone = networkResponse.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+          }
+          return networkResponse;
+        })
+        .catch(() => caches.match(request))
     );
     return;
   }

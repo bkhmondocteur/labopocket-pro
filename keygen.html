@@ -351,9 +351,21 @@
         return result.toUpperCase();
       }
 
+      function normalizeText(value) {
+        return String(value || '')
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .replace(/[\u2018\u2019`]/g, "'")
+          .replace(/[\u2010-\u2015\u2212]/g, '-')
+          .replace(/[.,;:]+/g, ' ')
+          .trim()
+          .toUpperCase()
+          .replace(/\s+/g, ' ');
+      }
+
       async function computeLicenseKey(labName, delegateName) {
-        const cleanLab = String(labName || '').trim().toUpperCase().replace(/\s+/g, ' ');
-        const cleanDel = String(delegateName || '').trim().toUpperCase().replace(/\s+/g, ' ');
+        const cleanLab = normalizeText(labName);
+        const cleanDel = normalizeText(delegateName);
         const raw = `${cleanLab}|${cleanDel}|${LICENSE_SALT}`;
         const utf8 = new TextEncoder().encode(raw);
 

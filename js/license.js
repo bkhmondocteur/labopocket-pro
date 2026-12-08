@@ -119,6 +119,11 @@
 
   function normalizeText(value) {
     return String(value || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[\u2018\u2019`]/g, "'")
+      .replace(/[\u2010-\u2015\u2212]/g, '-')
+      .replace(/[.,;:]+/g, ' ')
       .trim()
       .toUpperCase()
       .replace(/\s+/g, ' ');
@@ -132,8 +137,21 @@
     return String(value || '').trim().replace(/\s+/g, ' ');
   }
 
+  function normalizeKeyInput(key) {
+    let clean = String(key || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[\u2010-\u2015\u2212]/g, '-')
+      .replace(/[\s\u00A0\u200B-\u200D\uFEFF]+/g, '');
+    const rawHex = clean.replace(/^LBP-?/, '').replace(/-/g, '');
+    if (/^[A-F0-9]{16}$/.test(rawHex)) {
+      return `LBP-${rawHex.slice(0, 4)}-${rawHex.slice(4, 8)}-${rawHex.slice(8, 12)}-${rawHex.slice(12, 16)}`;
+    }
+    return clean;
+  }
+
   function isValidFormat(key) {
-    return /^LBP-[A-F0-9]{4}-[A-F0-9]{4}-[A-F0-9]{4}-[A-F0-9]{4}$/.test(String(key || '').trim().toUpperCase());
+    return /^LBP-[A-F0-9]{4}-[A-F0-9]{4}-[A-F0-9]{4}-[A-F0-9]{4}$/.test(normalizeKeyInput(key));
   }
 
   async function computeLicenseKey(labName, delegateName) {
@@ -144,10 +162,17 @@
     return `LBP-${digest.slice(0, 4)}-${digest.slice(4, 8)}-${digest.slice(8, 12)}-${digest.slice(12, 16)}`;
   }
 
+  async function computeLegacyKey(labName, delegateName) {
+    const cleanLab = String(labName || '').trim().toUpperCase().replace(/\s+/g, ' ');
+    const cleanDel = String(delegateName || '').trim().toUpperCase().replace(/\s+/g, ' ');
+    const digest = await sha256Hex(`${cleanLab}|${cleanDel}|${LICENSE_SALT}`);
+    return `LBP-${digest.slice(0, 4)}-${digest.slice(4, 8)}-${digest.slice(8, 12)}-${digest.slice(12, 16)}`;
+  }
+
   async function verifyLicense(labName, delegateName, providedKey) {
     const cleanLabDisplay = formatDisplayLab(labName);
     const cleanDelDisplay = formatDisplayDelegate(delegateName);
-    const cleanKey = String(providedKey || '').trim().toUpperCase();
+    const cleanKey = normalizeKeyInput(providedKey);
 
     if (!cleanLabDisplay || !cleanDelDisplay) {
       return { valid: false, reason: 'Veuillez renseigner le nom du laboratoire et le nom du délégué médical.' };
@@ -160,7 +185,8 @@
     }
 
     const expected = await computeLicenseKey(cleanLabDisplay, cleanDelDisplay);
-    if (cleanKey !== expected) {
+    const expectedLegacy = await computeLegacyKey(cleanLabDisplay, cleanDelDisplay);
+    if (cleanKey !== expected && cleanKey !== expectedLegacy) {
       return {
         valid: false,
         reason: 'Clé de licence incorrecte pour ce laboratoire et ce délégué médical.'

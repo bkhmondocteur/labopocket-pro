@@ -2193,36 +2193,42 @@
       errBox.classList.add('hidden');
       errBox.textContent = '';
 
-      const labName = document.getElementById('lic-labo').value;
-      const delegateName = document.getElementById('lic-delegate').value;
-      const key = document.getElementById('lic-key').value;
+      try {
+        const labName = document.getElementById('lic-labo').value;
+        const delegateName = document.getElementById('lic-delegate').value;
+        const key = document.getElementById('lic-key').value;
 
-      const check = await window.LaboLicense.verifyLicense(labName, delegateName, key);
-      if (!check.valid) {
-        errBox.textContent = check.reason;
+        const check = await window.LaboLicense.verifyLicense(labName, delegateName, key);
+        if (!check.valid) {
+          errBox.textContent = check.reason;
+          errBox.classList.remove('hidden');
+          return;
+        }
+
+        await window.LaboLicense.saveLicense(check.license);
+        state.activeLicense = check.license;
+
+        await window.LaboDB.saveProfile({
+          laboratoireNom: check.license.laboratoireNom,
+          nomComplet: check.license.delegueNom
+        });
+
+        const labs = await window.LaboDB.getLaboratories();
+        const existingLab = labs.find((l) => l.nom.toLowerCase() === check.license.laboratoireNom.toLowerCase());
+        if (!existingLab) {
+          const createdLab = await window.LaboDB.saveLaboratory({ nom: check.license.laboratoireNom });
+          await window.LaboDB.setActiveLaboratoryId(createdLab.id);
+        } else {
+          await window.LaboDB.setActiveLaboratoryId(existingLab.id);
+        }
+
+        await unlockAndStartApp();
+        showToast('Licence activée avec succès ! Bienvenue dans LaboPocket Pro.', 'success');
+      } catch (err) {
+        console.error('Erreur activation licence:', err);
+        errBox.textContent = err.message || 'Erreur lors de l’activation de la licence.';
         errBox.classList.remove('hidden');
-        return;
       }
-
-      await window.LaboLicense.saveLicense(check.license);
-      state.activeLicense = check.license;
-
-      await window.LaboDB.saveProfile({
-        laboratoireNom: check.license.laboratoireNom,
-        nomComplet: check.license.delegueNom
-      });
-
-      const labs = await window.LaboDB.getLaboratories();
-      const existingLab = labs.find((l) => l.nom.toLowerCase() === check.license.laboratoireNom.toLowerCase());
-      if (!existingLab) {
-        const createdLab = await window.LaboDB.saveLaboratory({ nom: check.license.laboratoireNom });
-        await window.LaboDB.setActiveLaboratoryId(createdLab.id);
-      } else {
-        await window.LaboDB.setActiveLaboratoryId(existingLab.id);
-      }
-
-      await unlockAndStartApp();
-      showToast('Licence activée avec succès ! Bienvenue dans LaboPocket Pro.', 'success');
     });
   }
 
