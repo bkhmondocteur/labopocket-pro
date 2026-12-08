@@ -125,7 +125,7 @@
         <!-- Boutons d'Action Rapide -->
         <section class="quick-actions-section">
           <h3 class="section-title">Actions rapides terrain</h3>
-          <div class="quick-actions-grid">
+          <div class="quick-actions-grid quick-actions-4">
             <button type="button" class="action-tile primary-tile" id="qa-new-distribution">
               <span class="tile-icon">+</span>
               <span class="tile-text">Nouvelle Remise</span>
@@ -135,6 +135,12 @@
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 5v14M5 12h14"/></svg>
               </span>
               <span class="tile-text">Approvisionnement Labo</span>
+            </button>
+            <button type="button" class="action-tile scan-tile" id="qa-quick-scan">
+              <span class="tile-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><line x1="7" y1="12" x2="17" y2="12"/></svg>
+              </span>
+              <span class="tile-text">Scanner Entrée / Sortie</span>
             </button>
             <button type="button" class="action-tile outline-tile" id="qa-new-practitioner">
               <span class="tile-icon">
@@ -515,6 +521,14 @@
       <form id="form-medication" class="modal-body">
         <input type="hidden" id="med-id" />
 
+        <div class="scan-entry-bar">
+          <button type="button" class="btn btn-navy" id="btn-scan-med-entry" style="width:100%;">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><line x1="7" y1="12" x2="17" y2="12"/></svg>
+            Scanner Code-barres / QR / DataMatrix (Caméra ou Douchette)
+          </button>
+          <div id="med-scan-info-banner" class="info-box hidden"></div>
+        </div>
+
         <div class="form-group">
           <label for="med-supply-mode">Action</label>
           <select id="med-supply-mode">
@@ -524,9 +538,21 @@
           </select>
         </div>
 
-        <div class="form-group" id="med-existing-group">
-          <label for="med-existing-select">Sélectionner le médicament</label>
-          <select id="med-existing-select"></select>
+        <div id="med-existing-group">
+          <div class="form-group">
+            <label for="med-existing-select">Sélectionner le médicament</label>
+            <select id="med-existing-select"></select>
+          </div>
+          <div class="form-grid-2 mt-1">
+            <div class="form-group">
+              <label for="med-supply-lot">Lot (optionnel / auto-scanné)</label>
+              <input type="text" id="med-supply-lot" placeholder="Laisser vide pour conserver le lot actuel" />
+            </div>
+            <div class="form-group">
+              <label for="med-supply-expiry">Péremption (optionnelle / auto-scannée)</label>
+              <input type="date" id="med-supply-expiry" />
+            </div>
+          </div>
         </div>
 
         <div id="med-fields-group">
@@ -687,23 +713,45 @@
     </div>
   </div>
 
-  <!-- Modal 4 : Scanner Caméra (EAN13 / DataMatrix) -->
+  <!-- Modal 4 : Scanner Caméra (EAN13 / QR / DataMatrix) -->
   <div class="modal-backdrop hidden" id="modal-scanner" role="dialog" aria-modal="true" aria-labelledby="modal-scanner-title">
     <div class="modal-card">
       <div class="modal-header">
-        <h3 id="modal-scanner-title">Scanner Code-barres / DataMatrix</h3>
+        <h3 id="modal-scanner-title">Scanner Code-barres / QR / DataMatrix</h3>
         <button type="button" class="modal-close" id="btn-close-scanner" aria-label="Fermer">&times;</button>
       </div>
       <div class="modal-body">
-        <p class="scanner-hint">Pointez la caméra vers le code EAN13 ou DataMatrix de la boîte de médicament.</p>
+        <p class="scanner-hint">Pointez l'appareil vers le DataMatrix GS1, le QR Code ou le code-barres EAN-13 sur la boîte.</p>
         <div id="qr-reader" class="scanner-viewport"></div>
+        <div class="scanner-controls-bar">
+          <button type="button" class="btn btn-outline btn-xs" id="btn-scanner-torch">Torche / Flash</button>
+          <button type="button" class="btn btn-outline btn-xs" id="btn-scanner-switch">Changer de caméra</button>
+        </div>
         <div id="scanner-status-msg" class="scanner-status">Initialisation de la caméra…</div>
         <div class="form-group mt-1">
-          <label for="manual-barcode-input">Saisie manuelle / test rapide</label>
+          <label for="manual-barcode-input">Saisie manuelle / test rapide (EAN-13, QR ou GS1)</label>
           <div class="input-with-btn">
-            <input type="text" id="manual-barcode-input" placeholder="Saisir le code-barres (ex: 3400930001122)" />
+            <input type="text" id="manual-barcode-input" placeholder="Ex : 3400930001122 ou (01)03400930001122(17)271231(10)LOT99" />
             <button type="button" class="btn btn-gold btn-sm" id="btn-manual-barcode-submit">Valider</button>
           </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 4B : Choix Rapide après Scan (Procédure DocPocket Medocs : Entrée ou Sortie) -->
+  <div class="modal-backdrop hidden" id="modal-quick-scan" role="dialog" aria-modal="true" aria-labelledby="modal-quick-scan-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="modal-quick-scan-title">Code scanné</h3>
+        <button type="button" class="modal-close" data-close-modal="modal-quick-scan" aria-label="Fermer">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div id="quick-scan-summary" class="info-box"></div>
+        <p style="margin:0;color:var(--text-muted);font-size:0.9rem;">Que souhaitez-vous effectuer avec ce médicament ?</p>
+        <div class="quick-scan-actions">
+          <button type="button" class="btn btn-navy btn-lg" id="btn-qs-entry">Entrée Stock (Approvisionnement Labo)</button>
+          <button type="button" class="btn btn-gold btn-lg" id="btn-qs-exit">Sortie / Remise Praticien</button>
         </div>
       </div>
     </div>

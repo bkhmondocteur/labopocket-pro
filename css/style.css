@@ -468,6 +468,20 @@ button, input, select, textarea {
   .quick-actions-grid {
     grid-template-columns: repeat(3, 1fr);
   }
+  .quick-actions-4 {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+@media (min-width: 980px) {
+  .quick-actions-4 {
+    grid-template-columns: repeat(4, 1fr);
+  }
+}
+
+.scan-tile {
+  background: linear-gradient(135deg, #0F766E 0%, #0D9488 100%);
+  color: #FFFFFF;
 }
 
 .action-tile {
@@ -1367,6 +1381,30 @@ button, input, select, textarea {
 }
 
 .demo-actions-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.scan-entry-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.scanner-controls-bar {
+  display: flex;
+  justify-content: center;
+  gap: 0.6rem;
+}
+
+.scanner-controls-bar .btn.active {
+  background: var(--gold);
+  color: #FFFFFF;
+  border-color: var(--gold);
+}
+
+.quick-scan-actions {
   display: flex;
   flex-direction: column;
   gap: 0.65rem;

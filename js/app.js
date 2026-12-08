@@ -289,6 +289,13 @@
   function openMedicationModal(mode = 'add_existing', medId = '') {
     const modeSelect = document.getElementById('med-supply-mode');
     const existingSelect = document.getElementById('med-existing-select');
+    const banner = document.getElementById('med-scan-info-banner');
+
+    if (banner) {
+      banner.classList.add('hidden');
+      banner.innerHTML = '';
+    }
+    state.pendingAssociateBarcode = '';
 
     existingSelect.innerHTML = state.medications.length
       ? state.medications
@@ -303,11 +310,120 @@
     modeSelect.value = mode;
     if (medId) existingSelect.value = medId;
     document.getElementById('med-id').value = mode === 'new_or_edit' ? medId : '';
+    document.getElementById('med-supply-lot').value = '';
+    document.getElementById('med-supply-expiry').value = '';
     document.getElementById('med-comment').value = '';
     document.getElementById('med-qty').value = mode === 'new_or_edit' && medId ? 0 : 20;
 
     syncMedicationModalFields();
     openModal('modal-medication');
+  }
+
+  async function applyScannedCodeToEntryModal(parsed) {
+    const found = await window.LaboDB.findMedicationByBarcode(parsed.barcode);
+    const banner = document.getElementById('med-scan-info-banner');
+    const modeSelect = document.getElementById('med-supply-mode');
+    const metaDetails = [
+      parsed.lot ? `Lot : <strong>${esc(parsed.lot)}</strong>` : '',
+      parsed.expiryFormatted ? `Exp : <strong>${esc(parsed.expiryFormatted)}</strong>` : ''
+    ]
+      .filter(Boolean)
+      .join(' • ');
+
+    if (found) {
+      state.pendingAssociateBarcode = '';
+      modeSelect.value = 'add_existing';
+      document.getElementById('med-id').value = '';
+      syncMedicationModalFields();
+      document.getElementById('med-existing-select').value = found.id;
+      if (parsed.lot) document.getElementById('med-supply-lot').value = parsed.lot;
+      if (parsed.expiry) document.getElementById('med-supply-expiry').value = parsed.expiry;
+
+      banner.innerHTML = `<strong>Code reconnu :</strong> ${esc(found.nomCommercial)} (${esc(found.dosage)}) — Stock actuel : <strong>${found.quantiteStockActuel}</strong>${
+        metaDetails ? `<div style="margin-top:0.25rem;">${metaDetails}</div>` : ''
+      }`;
+      banner.classList.remove('hidden');
+
+      if (parsed.requiresManualExpiry && !document.getElementById('med-supply-expiry').value) {
+        document.getElementById('med-supply-expiry').focus();
+      } else {
+        document.getElementById('med-qty').focus();
+      }
+      showToast(`Produit identifié : ${found.nomCommercial}`, 'success');
+    } else {
+      state.pendingAssociateBarcode = parsed.barcode;
+      modeSelect.value = 'new_or_edit';
+      document.getElementById('med-id').value = '';
+      syncMedicationModalFields();
+      document.getElementById('med-barcode').value = parsed.barcode;
+      if (parsed.lot) document.getElementById('med-lot').value = parsed.lot;
+      if (parsed.expiry) document.getElementById('med-expiry').value = parsed.expiry;
+
+      banner.innerHTML = `
+        <div><strong>Nouveau code détecté :</strong> <code>${esc(parsed.barcode)}</code>${metaDetails ? ` (${metaDetails})` : ''}</div>
+        <div style="margin-top:0.35rem;display:flex;flex-wrap:wrap;gap:0.45rem;align-items:center;">
+          <span>Créez la référence ci-dessous ou</span>
+          <button type="button" class="btn btn-navy btn-xs" id="btn-associate-existing-med">Associer à un produit existant</button>
+        </div>
+      `;
+      banner.classList.remove('hidden');
+
+      const assocBtn = document.getElementById('btn-associate-existing-med');
+      if (assocBtn) {
+        assocBtn.addEventListener('click', () => {
+          modeSelect.value = 'add_existing';
+          syncMedicationModalFields();
+          if (parsed.lot) document.getElementById('med-supply-lot').value = parsed.lot;
+          if (parsed.expiry) document.getElementById('med-supply-expiry').value = parsed.expiry;
+          banner.innerHTML = `<strong>Association de code :</strong> le code <code>${esc(parsed.barcode)}</code> sera mémorisé sur le médicament sélectionné ci-dessous lors de l'enregistrement.`;
+          document.getElementById('med-existing-select').focus();
+        });
+      }
+
+      document.getElementById('med-nom').focus();
+      showToast(`Code ${parsed.barcode} prêt à être enregistré.`, 'info');
+    }
+  }
+
+  async function applyScannedCodeToExit(parsed) {
+    const found = await window.LaboDB.findMedicationByBarcode(parsed.barcode);
+    if (!found) {
+      showToast(`Code ${parsed.barcode} non trouvé dans le catalogue.`, 'error');
+      return false;
+    }
+    if ((Number(found.quantiteStockActuel) || 0) <= 0) {
+      showToast(`${found.nomCommercial} est en rupture (stock : 0).`, 'error');
+      return false;
+    }
+    addMedicationToCart(found.id, 1);
+    showToast(`Sélectionné : ${found.nomCommercial} (${found.quantiteStockActuel} disponible(s))`, 'success');
+    return true;
+  }
+
+  async function openQuickScanChoiceModal(parsed) {
+    state.lastQuickScanned = parsed;
+    const found = await window.LaboDB.findMedicationByBarcode(parsed.barcode);
+    const summaryEl = document.getElementById('quick-scan-summary');
+    const typeLabel = parsed.type === 'gs1DataMatrix' ? 'DataMatrix / QR GS1' : parsed.type === 'ean13' ? 'Code-barres EAN' : 'Code / QR';
+    const extraInfo = [
+      parsed.lot ? `Lot : <strong>${esc(parsed.lot)}</strong>` : '',
+      parsed.expiryFormatted ? `Péremption : <strong>${esc(parsed.expiryFormatted)}</strong>` : ''
+    ]
+      .filter(Boolean)
+      .join(' • ');
+
+    summaryEl.innerHTML = `
+      <div><strong>${esc(typeLabel)} détecté :</strong> <code>${esc(parsed.barcode)}</code></div>
+      ${extraInfo ? `<div style="margin-top:0.25rem;">${extraInfo}</div>` : ''}
+      <div style="margin-top:0.35rem;">
+        ${
+          found
+            ? `<strong>Produit :</strong> ${esc(found.nomCommercial)} (${esc(found.dosage)}) — Stock : <strong>${found.quantiteStockActuel}</strong> boîte(s)`
+            : `<span style="color:var(--warn);font-weight:600;">Code non encore répertorié dans votre catalogue</span>`
+        }
+      </div>
+    `;
+    openModal('modal-quick-scan');
   }
 
   function syncMedicationModalFields() {
@@ -379,10 +495,28 @@
       if (mode === 'add_existing' || mode === 'return_expired') {
         const medId = document.getElementById('med-existing-select').value;
         if (!medId) throw new Error('Veuillez sélectionner un médicament.');
+
+        const scannedLot = document.getElementById('med-supply-lot').value.trim();
+        const scannedExpiry = document.getElementById('med-supply-expiry').value;
+
+        // Si un nouveau code-barres vient d'être associé à ce produit existant
+        if (state.pendingAssociateBarcode) {
+          const existingMed = state.medications.find((m) => m.id === medId);
+          if (existingMed) {
+            await window.LaboDB.saveMedication({
+              ...existingMed,
+              codeBarre: state.pendingAssociateBarcode
+            });
+          }
+          state.pendingAssociateBarcode = '';
+        }
+
         await window.LaboDB.recordStockMovement({
           medicamentId: medId,
           typeMouvement: mode === 'add_existing' ? 'ENTREE_LABO' : 'PERIME_RETOUR',
           quantite: qty,
+          numeroLot: scannedLot || undefined,
+          datePeremption: scannedExpiry || undefined,
           commentaire: comment
         });
         showToast(
@@ -1040,6 +1174,9 @@
     // Actions rapides Dashboard
     document.getElementById('qa-new-distribution').addEventListener('click', () => switchView('distribution'));
     document.getElementById('qa-new-supply').addEventListener('click', () => openMedicationModal('add_existing'));
+    document.getElementById('qa-quick-scan').addEventListener('click', () => {
+      window.LaboScanner.open((parsed) => openQuickScanChoiceModal(parsed), 'Scanner Entrée / Sortie');
+    });
     document.getElementById('qa-new-practitioner').addEventListener('click', () => openPractitionerModal('', false));
     document.getElementById('btn-load-demo-banner').addEventListener('click', async () => {
       await window.LaboDB.seedDemoData();
@@ -1108,30 +1245,73 @@
       });
     });
 
+    document.getElementById('btn-scan-med-entry').addEventListener('click', () => {
+      window.LaboScanner.open((parsed) => applyScannedCodeToEntryModal(parsed), 'Scanner pour Entrée en Stock');
+    });
+
     document.getElementById('btn-scan-med-form').addEventListener('click', () => {
       window.LaboScanner.open((parsed) => {
         document.getElementById('med-barcode').value = parsed.barcode;
         if (parsed.lot) document.getElementById('med-lot').value = parsed.lot;
         if (parsed.expiry) document.getElementById('med-expiry').value = parsed.expiry;
         showToast(`Code-barres capturé : ${parsed.barcode}`, 'success');
-      });
+      }, 'Scanner la boîte');
     });
 
     document.getElementById('btn-scan-dist').addEventListener('click', () => {
-      window.LaboScanner.open(async (parsed) => {
-        const found = await window.LaboDB.findMedicationByBarcode(parsed.barcode);
-        if (found) {
-          addMedicationToCart(found.id, 1);
-          showToast(`${found.nomCommercial} ajouté au panier.`, 'success');
-        } else {
-          showToast(`Aucun échantillon ne correspond au code ${parsed.barcode}.`, 'error');
-        }
-      });
+      window.LaboScanner.open((parsed) => applyScannedCodeToExit(parsed), 'Scanner pour Sortie / Remise');
+    });
+
+    document.getElementById('btn-qs-entry').addEventListener('click', async () => {
+      const parsed = state.lastQuickScanned;
+      closeModal('modal-quick-scan');
+      if (!parsed) return;
+      openMedicationModal('add_existing');
+      await applyScannedCodeToEntryModal(parsed);
+    });
+
+    document.getElementById('btn-qs-exit').addEventListener('click', async () => {
+      const parsed = state.lastQuickScanned;
+      closeModal('modal-quick-scan');
+      if (!parsed) return;
+      switchView('distribution');
+      await applyScannedCodeToExit(parsed);
+    });
+
+    document.getElementById('btn-scanner-torch').addEventListener('click', async () => {
+      const ok = await window.LaboScanner.toggleTorch();
+      if (!ok) showToast('Torche non supportée par cet appareil / navigateur.', 'info');
+    });
+
+    document.getElementById('btn-scanner-switch').addEventListener('click', async () => {
+      const ok = await window.LaboScanner.switchCamera();
+      if (!ok) showToast('Une seule caméra détectée sur cet appareil.', 'info');
     });
 
     document.getElementById('btn-close-scanner').addEventListener('click', () => window.LaboScanner.close());
     document.getElementById('btn-manual-barcode-submit').addEventListener('click', () => {
       window.LaboScanner.submitManual(document.getElementById('manual-barcode-input').value);
+    });
+    document.getElementById('manual-barcode-input').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        window.LaboScanner.submitManual(e.target.value);
+      }
+    });
+
+    // Écouteur global douchette USB (même procédure que DocPocket Medocs)
+    window.LaboScanner.startHardwareListening();
+    window.LaboScanner.onHardwareScan(async (parsed) => {
+      const medModalOpen = !document.getElementById('modal-medication').classList.contains('hidden');
+      if (medModalOpen) {
+        await applyScannedCodeToEntryModal(parsed);
+        return;
+      }
+      if (state.currentView === 'distribution') {
+        await applyScannedCodeToExit(parsed);
+        return;
+      }
+      await openQuickScanChoiceModal(parsed);
     });
 
     // Praticiens
