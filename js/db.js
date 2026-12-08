@@ -1105,7 +1105,11 @@ class LaboDB {
       this._clearStore(STORES.SYNC_QUEUE)
     ]);
     await this._putLocal(STORES.META, { key: 'active_lab_id', value: '' });
-    await this._putLocal(STORES.PROFILE, { ...DEFAULT_PROFILE });
+    const lic = window.LaboLicense ? await window.LaboLicense.getSavedLicense() : null;
+    await this._putLocal(STORES.PROFILE, {
+      ...DEFAULT_PROFILE,
+      ...(lic ? { laboratoireNom: lic.laboratoireNom, nomComplet: lic.delegueNom } : {})
+    });
     await this._notifySyncChange();
   }
 
@@ -1134,11 +1138,12 @@ class LaboDB {
       return d.toISOString();
     };
 
+    const lic = window.LaboLicense ? await window.LaboLicense.getSavedLicense() : null;
     const profile = {
       id: 'default_delegate',
-      nomComplet: 'Dr. Sami Ben Mansour',
+      nomComplet: lic ? lic.delegueNom : 'Dr. Sami Ben Mansour',
       matricule: 'MP-2026-042',
-      laboratoireNom: 'Laboratoires MEDIPHARMA',
+      laboratoireNom: lic ? lic.laboratoireNom : 'Laboratoires MEDIPHARMA',
       zoneGeographique: 'Grand Tunis — Ariane & Centre',
       telephone: '+216 98 412 500',
       email: 's.benmansour@medipharma-lab.com',

@@ -60,6 +60,75 @@ button, input, select, textarea {
   margin-top: 0.75rem;
 }
 
+/* ==================== ÉCRAN ACTIVATION LICENCE ==================== */
+
+.license-gate {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: radial-gradient(circle at top, #203661 0%, var(--navy-dark) 70%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.25rem;
+  overflow-y: auto;
+}
+
+.license-card {
+  width: 100%;
+  max-width: 470px;
+  background: #FFFFFF;
+  border-radius: 18px;
+  padding: 1.5rem;
+  box-shadow: 0 24px 54px rgba(0, 0, 0, 0.42);
+  border-top: 5px solid var(--gold);
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.license-brand-header {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+}
+
+.license-logo {
+  width: 60px;
+  height: 60px;
+  border-radius: 50%;
+  border: 2px solid var(--gold);
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.license-title {
+  margin: 0;
+  font-size: 1.38rem;
+  color: var(--navy);
+}
+
+.license-subtitle {
+  margin: 0.15rem 0 0;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
+.license-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.license-error {
+  padding: 0.65rem 0.85rem;
+  border-radius: 8px;
+  background: var(--danger-bg);
+  color: var(--danger);
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+
 /* ==================== SHELL & EN-TÊTE ==================== */
 
 .app-shell {
@@ -72,10 +141,10 @@ button, input, select, textarea {
   position: sticky;
   top: 0;
   z-index: 40;
-  height: var(--header-h);
+  min-height: 76px;
   background: linear-gradient(135deg, var(--navy-dark) 0%, var(--navy) 100%);
   color: #FFFFFF;
-  padding: 0 1rem;
+  padding: 0.45rem 1rem;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -93,8 +162,8 @@ button, input, select, textarea {
 }
 
 .brand-logo {
-  width: 44px;
-  height: 44px;
+  width: 48px;
+  height: 48px;
   border-radius: 50%;
   object-fit: cover;
   border: 2px solid var(--gold);
@@ -118,10 +187,20 @@ button, input, select, textarea {
   color: var(--gold-light);
 }
 
-.brand-subtitle {
-  margin: 0;
+.brand-lab-line {
+  margin: 0.12rem 0 0;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--gold-light);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.brand-delegate-line {
+  margin: 0.05rem 0 0;
   font-size: 0.74rem;
-  color: rgba(255, 255, 255, 0.78);
+  color: rgba(255, 255, 255, 0.86);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

@@ -7,6 +7,7 @@
 
   const state = {
     currentView: 'dashboard',
+    activeLicense: null,
     profile: null,
     medications: [],
     practitioners: [],
@@ -127,9 +128,13 @@
   function renderHeaderProfile() {
     const p = state.profile;
     if (!p) return;
-    document.getElementById('header-delegate-subtitle').textContent = `${p.laboratoireNom} • ${p.nomComplet}`;
-    document.getElementById('dash-greeting').textContent = `Bonjour, ${p.nomComplet}`;
-    document.getElementById('dash-lab-zone').textContent = `${p.laboratoireNom} — Secteur : ${p.zoneGeographique || 'Non défini'}`;
+    const labName = state.activeLicense ? state.activeLicense.laboratoireNom : p.laboratoireNom;
+    const delegateName = state.activeLicense ? state.activeLicense.delegueNom : p.nomComplet;
+
+    document.getElementById('header-lab-name').textContent = labName || 'Laboratoire Pharmaceutique';
+    document.getElementById('header-delegate-name').textContent = delegateName || 'Délégué Médical';
+    document.getElementById('dash-greeting').textContent = `Bonjour, ${delegateName}`;
+    document.getElementById('dash-lab-zone').textContent = `${labName} — Secteur : ${p.zoneGeographique || 'Non défini'}`;
   }
 
   function updateSyncPill(status) {
@@ -1136,12 +1141,29 @@
 
   async function openProfileModal(tabName = 'delegate') {
     const p = await window.LaboDB.getProfile();
-    document.getElementById('prof-nom').value = p.nomComplet || '';
+    const licBox = document.getElementById('settings-license-box');
+    const nomInput = document.getElementById('prof-nom');
+    const laboInput = document.getElementById('prof-labo');
+
+    nomInput.value = (state.activeLicense ? state.activeLicense.delegueNom : p.nomComplet) || '';
     document.getElementById('prof-matricule').value = p.matricule || '';
-    document.getElementById('prof-labo').value = p.laboratoireNom || '';
+    laboInput.value = (state.activeLicense ? state.activeLicense.laboratoireNom : p.laboratoireNom) || '';
     document.getElementById('prof-zone').value = p.zoneGeographique || '';
     document.getElementById('prof-tel').value = p.telephone || '';
     document.getElementById('prof-email').value = p.email || '';
+
+    if (state.activeLicense) {
+      nomInput.readOnly = true;
+      laboInput.readOnly = true;
+      if (licBox) {
+        licBox.innerHTML = `<strong>Licence active :</strong> <code>${esc(state.activeLicense.licenseKey)}</code><br>
+          <strong>Laboratoire :</strong> ${esc(state.activeLicense.laboratoireNom)} • <strong>Délégué :</strong> ${esc(state.activeLicense.delegueNom)}`;
+      }
+    } else {
+      nomInput.readOnly = false;
+      laboInput.readOnly = false;
+    }
+
     loadSignatureToCanvas(p.signatureBase64 || '');
 
     const cfgMeta = await window.LaboDB.getById(window.LABO_STORES.META, 'firebase_config');
@@ -1791,6 +1813,19 @@
       showToast('Déconnecté de Firebase Cloud.', 'info');
     });
 
+    document.getElementById('btn-revoke-license').addEventListener('click', async () => {
+      if (!window.confirm('Déconnecter la licence actuelle de cet appareil ? (Vos données locales restent conservées.)')) {
+        return;
+      }
+      await window.LaboLicense.clearLicense();
+      state.activeLicense = null;
+      closeModal('modal-profile');
+      document.getElementById('app-shell').classList.add('hidden');
+      document.getElementById('license-gate').classList.remove('hidden');
+      document.getElementById('lic-key').value = '';
+      document.getElementById('lic-error-msg').classList.add('hidden');
+    });
+
     // Démo & Reset
     document.getElementById('btn-demo-load-modal').addEventListener('click', async () => {
       await window.LaboDB.seedDemoData();
@@ -2148,6 +2183,62 @@
     });
   }
 
+  function bindLicenseForm() {
+    const form = document.getElementById('form-license-activation');
+    const errBox = document.getElementById('lic-error-msg');
+    if (!form) return;
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      errBox.classList.add('hidden');
+      errBox.textContent = '';
+
+      const labName = document.getElementById('lic-labo').value;
+      const delegateName = document.getElementById('lic-delegate').value;
+      const key = document.getElementById('lic-key').value;
+
+      const check = await window.LaboLicense.verifyLicense(labName, delegateName, key);
+      if (!check.valid) {
+        errBox.textContent = check.reason;
+        errBox.classList.remove('hidden');
+        return;
+      }
+
+      await window.LaboLicense.saveLicense(check.license);
+      state.activeLicense = check.license;
+
+      await window.LaboDB.saveProfile({
+        laboratoireNom: check.license.laboratoireNom,
+        nomComplet: check.license.delegueNom
+      });
+
+      const labs = await window.LaboDB.getLaboratories();
+      const existingLab = labs.find((l) => l.nom.toLowerCase() === check.license.laboratoireNom.toLowerCase());
+      if (!existingLab) {
+        const createdLab = await window.LaboDB.saveLaboratory({ nom: check.license.laboratoireNom });
+        await window.LaboDB.setActiveLaboratoryId(createdLab.id);
+      } else {
+        await window.LaboDB.setActiveLaboratoryId(existingLab.id);
+      }
+
+      await unlockAndStartApp();
+      showToast('Licence activée avec succès ! Bienvenue dans LaboPocket Pro.', 'success');
+    });
+  }
+
+  async function unlockAndStartApp() {
+    document.getElementById('license-gate').classList.add('hidden');
+    document.getElementById('app-shell').classList.remove('hidden');
+
+    await refreshAllData();
+    updateSyncPill(await window.LaboDB.getSyncStatus());
+
+    const hash = window.location.hash.replace('#', '');
+    if (['dashboard', 'stock', 'distribution', 'practitioners', 'reports'].includes(hash)) {
+      switchView(hash);
+    }
+  }
+
   // ==================== DÉMARRAGE ====================
 
   async function bootstrap() {
@@ -2163,15 +2254,17 @@
       initReportControls();
       initSignaturePad();
       bindEvents();
+      bindLicenseForm();
 
-      await refreshAllData();
-      updateSyncPill(await window.LaboDB.getSyncStatus());
-
-      // Support des raccourcis PWA (#distribution, #stock, #reports)
-      const hash = window.location.hash.replace('#', '');
-      if (['dashboard', 'stock', 'distribution', 'practitioners', 'reports'].includes(hash)) {
-        switchView(hash);
+      const savedLicense = await window.LaboLicense.getSavedLicense();
+      if (!savedLicense) {
+        document.getElementById('app-shell').classList.add('hidden');
+        document.getElementById('license-gate').classList.remove('hidden');
+        return;
       }
+
+      state.activeLicense = savedLicense;
+      await unlockAndStartApp();
     } catch (err) {
       console.error('Erreur initialisation LaboPocket Pro:', err);
       showToast(`Erreur d'initialisation : ${err.message}`, 'error');
