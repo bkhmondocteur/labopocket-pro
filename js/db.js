@@ -51,6 +51,7 @@ class LaboDB {
   async init() {
     await this._openIndexedDB();
     await this._ensureDefaultProfile();
+    await this._purgeLegacyDemoMedicationDB();
     await this._initFirebaseFromMeta();
 
     window.addEventListener('online', () => {
@@ -60,6 +61,55 @@ class LaboDB {
     window.addEventListener('offline', () => {
       this._notifySyncChange();
     });
+  }
+
+  /**
+   * Supprime une seule fois d'éventuelles données médicamenteuses de démonstration héritées
+   * afin de laisser chaque laboratoire libre d'importer ou saisir ses propres médicaments.
+   */
+  async _purgeLegacyDemoMedicationDB() {
+    const done = await this.getById(STORES.META, 'purged_legacy_med_db_v1');
+    if (done && done.value) return;
+
+    const legacyMedIds = [
+      'med_cardioval',
+      'med_amoxipro',
+      'med_diabnorm',
+      'med_algikalm',
+      'med_gastrozen',
+      'med_dentasept',
+      'med_bronchovital'
+    ];
+    const legacyRefIds = ['ref_1', 'ref_2', 'ref_3', 'ref_4', 'ref_5', 'ref_6'];
+    const legacyLabIds = ['lab_medipharma', 'lab_sanofi'];
+
+    for (const id of legacyMedIds) {
+      await this._deleteLocal(STORES.MEDICATIONS, id);
+      await this._deleteLocal(STORES.SYNC_QUEUE, `${STORES.MEDICATIONS}__${id}`);
+    }
+    for (const id of legacyRefIds) {
+      await this._deleteLocal(STORES.LAB_CATALOG, id);
+      await this._deleteLocal(STORES.SYNC_QUEUE, `${STORES.LAB_CATALOG}__${id}`);
+    }
+    for (const id of legacyLabIds) {
+      await this._deleteLocal(STORES.LABS, id);
+      await this._deleteLocal(STORES.SYNC_QUEUE, `${STORES.LABS}__${id}`);
+    }
+
+    const movements = await this.getAll(STORES.MOVEMENTS);
+    for (const mov of movements) {
+      if (mov.id && mov.id.startsWith('mov_demo_')) {
+        await this._deleteLocal(STORES.MOVEMENTS, mov.id);
+        await this._deleteLocal(STORES.SYNC_QUEUE, `${STORES.MOVEMENTS}__${mov.id}`);
+      }
+    }
+
+    const activeMeta = await this.getById(STORES.META, 'active_lab_id');
+    if (activeMeta && legacyLabIds.includes(activeMeta.value)) {
+      await this._putLocal(STORES.META, { key: 'active_lab_id', value: '' });
+    }
+
+    await this._putLocal(STORES.META, { key: 'purged_legacy_med_db_v1', value: true });
   }
 
   _openIndexedDB() {
@@ -234,26 +284,42 @@ class LaboDB {
     return list.sort((a, b) => a.nomCommercial.localeCompare(b.nomCommercial, 'fr'));
   }
 
+  buildMedicationSnapshotName(med) {
+    const details = [med.dci, med.dosage].filter(Boolean).join(' ').trim();
+    return details ? `${med.nomCommercial} (${details})` : med.nomCommercial;
+  }
+
   async findMedicationByBarcode(code) {
     if (!code) return null;
     const clean = String(code).trim();
     const all = await this.getMedications();
-    // Correspondance exacte ou inclusion dans un DataMatrix GS1 (GTIN)
+    // Correspondance exacte ou inclusion dans un DataMatrix GS1 / QR Code
     return (
       all.find((m) => m.codeBarre && m.codeBarre.trim() === clean) ||
       all.find((m) => m.codeBarre && clean.includes(m.codeBarre.trim())) ||
+      all.find((m) => m.codeBarre && clean.length >= 6 && m.codeBarre.trim().includes(clean)) ||
       null
     );
   }
 
   async saveMedication(medData) {
+    const laboId = (medData.laboId || '').trim();
+    let laboNom = (medData.laboNom || '').trim();
+    if (laboId && !laboNom) {
+      const lab = await this.getById(STORES.LABS, laboId);
+      if (lab) laboNom = lab.nom;
+    }
+
     const record = {
       id: medData.id || this.generateId('med'),
+      laboId,
+      laboNom,
+      refId: (medData.refId || '').trim(),
       nomCommercial: (medData.nomCommercial || '').trim(),
       dci: (medData.dci || '').trim(),
       dosage: (medData.dosage || '').trim(),
-      formeGalenique: medData.formeGalenique || 'Comprimé',
-      conditionnement: (medData.conditionnement || 'Boîte').trim(),
+      formeGalenique: (medData.formeGalenique || 'Comprimé').trim(),
+      conditionnement: (medData.conditionnement || '').trim(),
       codeBarre: (medData.codeBarre || '').trim(),
       numeroLot: (medData.numeroLot || '').trim(),
       datePeremption: medData.datePeremption || '',
@@ -261,6 +327,11 @@ class LaboDB {
       seuilAlerteStock: Math.max(1, Number(medData.seuilAlerteStock) || 10)
     };
     return this._saveWithSync(STORES.MEDICATIONS, record);
+  }
+
+  async deleteMedication(id) {
+    await this._deleteLocal(STORES.MEDICATIONS, id);
+    await this._enqueueSync(STORES.MEDICATIONS, 'delete', id, { id });
   }
 
   /**
@@ -301,7 +372,7 @@ class LaboDB {
       typeMouvement,
       dateHeure: new Date().toISOString(),
       medicamentId: updatedMed.id,
-      medicamentNomSnapshot: `${updatedMed.nomCommercial} (${updatedMed.dci} ${updatedMed.dosage})`,
+      medicamentNomSnapshot: this.buildMedicationSnapshotName(updatedMed),
       medicamentDciSnapshot: updatedMed.dci,
       medicamentDosageSnapshot: updatedMed.dosage,
       numeroLot: updatedMed.numeroLot,
@@ -398,7 +469,7 @@ class LaboDB {
         typeMouvement: 'REMISE_PRATICIEN',
         dateHeure: nowIso,
         medicamentId: med.id,
-        medicamentNomSnapshot: `${med.nomCommercial} (${med.dci} ${med.dosage})`,
+        medicamentNomSnapshot: this.buildMedicationSnapshotName(med),
         medicamentDciSnapshot: med.dci,
         medicamentDosageSnapshot: med.dosage,
         numeroLot: med.numeroLot,
@@ -481,10 +552,14 @@ class LaboDB {
     return filtered.sort((a, b) => (a.nomCommercial || '').localeCompare(b.nomCommercial || '', 'fr'));
   }
 
-  async saveLabCatalogItem(item) {
+  async saveLabCatalogItem(item, { syncToStock = true } = {}) {
     if (!item.laboId) throw new Error('Laboratoire non sélectionné.');
     const cleanName = (item.nomCommercial || '').trim();
-    if (!cleanName) throw new Error('Le nom commercial du médicament est requis.');
+    if (!cleanName) throw new Error('Le nom du médicament est requis.');
+
+    const hasExplicitQty = item.quantite !== undefined && item.quantite !== null && String(item.quantite).trim() !== '';
+    const parsedQty = hasExplicitQty ? Math.max(0, Math.floor(Number(item.quantite)) || 0) : null;
+
     const record = {
       id: item.id || this.generateId('refmed'),
       laboId: item.laboId,
@@ -492,12 +567,83 @@ class LaboDB {
       dci: (item.dci || '').trim(),
       dosage: (item.dosage || '').trim(),
       formeGalenique: (item.formeGalenique || 'Comprimé').trim(),
-      conditionnement: (item.conditionnement || 'Boîte').trim(),
+      conditionnement: (item.conditionnement || '').trim(),
+      datePeremption: (item.datePeremption || '').trim(),
+      numeroLot: (item.numeroLot || '').trim(),
       codeBarre: (item.codeBarre || '').trim(),
+      quantite: parsedQty,
       seuilAlerteStock: Math.max(1, Number(item.seuilAlerteStock) || 10)
     };
     await this._putLocal(STORES.LAB_CATALOG, record);
+
+    if (syncToStock) {
+      await this._syncLabItemToStock(record);
+    }
     return record;
+  }
+
+  async _syncLabItemToStock(refRecord) {
+    const lab = await this.getById(STORES.LABS, refRecord.laboId);
+    const allMeds = await this.getAll(STORES.MEDICATIONS);
+    const refLot = (refRecord.numeroLot || '').toLowerCase();
+    const refCode = (refRecord.codeBarre || '').trim();
+    const refName = (refRecord.nomCommercial || '').toLowerCase();
+
+    const match = allMeds.find((m) => {
+      if (m.refId && m.refId === refRecord.id) return true;
+      if ((m.laboId || '') !== refRecord.laboId) return false;
+      const mLot = (m.numeroLot || '').toLowerCase();
+      if (refLot) {
+        return mLot === refLot && ((refCode && m.codeBarre === refCode) || (m.nomCommercial || '').toLowerCase() === refName);
+      }
+      return !mLot && ((refCode && m.codeBarre === refCode) || (m.nomCommercial || '').toLowerCase() === refName);
+    });
+
+    const targetQty =
+      refRecord.quantite !== null && refRecord.quantite !== undefined
+        ? refRecord.quantite
+        : match
+        ? match.quantiteStockActuel
+        : 0;
+
+    const savedMed = await this.saveMedication({
+      ...(match || {}),
+      id: match ? match.id : undefined,
+      laboId: refRecord.laboId,
+      laboNom: lab ? lab.nom : match?.laboNom || '',
+      refId: refRecord.id,
+      nomCommercial: refRecord.nomCommercial,
+      dci: refRecord.dci,
+      dosage: refRecord.dosage,
+      formeGalenique: refRecord.formeGalenique,
+      conditionnement: refRecord.conditionnement,
+      datePeremption: refRecord.datePeremption || match?.datePeremption || '',
+      numeroLot: refRecord.numeroLot || match?.numeroLot || '',
+      codeBarre: refRecord.codeBarre || match?.codeBarre || '',
+      seuilAlerteStock: refRecord.seuilAlerteStock,
+      quantiteStockActuel: targetQty
+    });
+
+    if (!match && targetQty > 0) {
+      await this._saveWithSync(STORES.MOVEMENTS, {
+        id: this.generateId('mov'),
+        typeMouvement: 'ENTREE_LABO',
+        dateHeure: new Date().toISOString(),
+        medicamentId: savedMed.id,
+        medicamentNomSnapshot: this.buildMedicationSnapshotName(savedMed),
+        medicamentDciSnapshot: savedMed.dci,
+        medicamentDosageSnapshot: savedMed.dosage,
+        numeroLot: savedMed.numeroLot,
+        quantite: targetQty,
+        praticienId: null,
+        praticienNomSnapshot: null,
+        praticienProfessionSnapshot: null,
+        praticienSpecialiteSnapshot: null,
+        praticienLieuExerciceSnapshot: null,
+        commentaire: `Dotation initiale (${lab ? lab.nom : 'Catalogue laboratoire'})`
+      });
+    }
+    return savedMed;
   }
 
   async deleteLabCatalogItem(id) {
@@ -511,6 +657,12 @@ class LaboDB {
       for (const ex of existing) {
         await this._deleteLocal(STORES.LAB_CATALOG, ex.id);
       }
+      const allMeds = await this.getAll(STORES.MEDICATIONS);
+      for (const med of allMeds) {
+        if (med.laboId === laboId) {
+          await this._deleteLocal(STORES.MEDICATIONS, med.id);
+        }
+      }
     }
 
     const current = await this.getLabCatalog(laboId);
@@ -522,12 +674,21 @@ class LaboDB {
       if (!nom) continue;
       const dosage = (raw.dosage || '').trim();
       const barcode = (raw.codeBarre || '').trim();
+      const lot = (raw.numeroLot || '').trim();
 
-      const match = current.find(
-        (c) =>
+      const match = current.find((c) => {
+        const cLot = (c.numeroLot || '').trim();
+        if (lot || cLot) {
+          return (
+            cLot.toLowerCase() === lot.toLowerCase() &&
+            ((barcode && c.codeBarre === barcode) || c.nomCommercial.toLowerCase() === nom.toLowerCase())
+          );
+        }
+        return (
           (barcode && c.codeBarre && c.codeBarre === barcode) ||
           (c.nomCommercial.toLowerCase() === nom.toLowerCase() && (c.dosage || '').toLowerCase() === dosage.toLowerCase())
-      );
+        );
+      });
 
       if (match) {
         await this.saveLabCatalogItem({ ...match, ...raw, id: match.id, laboId });
@@ -1093,7 +1254,7 @@ class LaboDB {
     return { synced };
   }
 
-  // ==================== JEU DE DONNÉES DE DÉMONSTRATION ====================
+  // ==================== RÉINITIALISATION DE LA BASE LOCALE ====================
 
   async clearAllData() {
     await Promise.all([
@@ -1110,390 +1271,10 @@ class LaboDB {
       ...DEFAULT_PROFILE,
       ...(lic ? { laboratoireNom: lic.laboratoireNom, nomComplet: lic.delegueNom } : {})
     });
-    await this._notifySyncChange();
-  }
-
-  /**
-   * Charge un jeu de données réaliste (profil, 7 médicaments, 8 praticiens,
-   * approvisionnements + remises réparties sur aujourd'hui, cette semaine, ce mois et cette année).
-   */
-  async seedDemoData() {
-    await this.clearAllData();
-
-    const today = new Date();
-    const fmtDate = (d) => {
-      const yyyy = d.getFullYear();
-      const mm = String(d.getMonth() + 1).padStart(2, '0');
-      const dd = String(d.getDate()).padStart(2, '0');
-      return `${yyyy}-${mm}-${dd}`;
-    };
-    const addDays = (days) => {
-      const d = new Date(today);
-      d.setDate(d.getDate() + days);
-      return d;
-    };
-    const isoAtOffset = (daysOffset, hour = 10, minute = 15) => {
-      const d = addDays(daysOffset);
-      d.setHours(hour, minute, 0, 0);
-      return d.toISOString();
-    };
-
-    const lic = window.LaboLicense ? await window.LaboLicense.getSavedLicense() : null;
-    const profile = {
-      id: 'default_delegate',
-      nomComplet: lic ? lic.delegueNom : 'Dr. Sami Ben Mansour',
-      matricule: 'MP-2026-042',
-      laboratoireNom: lic ? lic.laboratoireNom : 'Laboratoires MEDIPHARMA',
-      zoneGeographique: 'Grand Tunis — Ariane & Centre',
-      telephone: '+216 98 412 500',
-      email: 's.benmansour@medipharma-lab.com',
-      signatureBase64: ''
-    };
-    await this._putLocal(STORES.PROFILE, profile);
-
-    const demoLabs = [
-      { id: 'lab_medipharma', nom: 'Laboratoires MEDIPHARMA', code: 'MDP', notes: 'Gamme Cardio, Antibiothérapie, Gastro & Dentaire' },
-      { id: 'lab_sanofi', nom: 'SANOFI — Division Ville', code: 'SNF', notes: 'Gamme Antalgie, Diabétologie & Cardiovasculaire' }
-    ];
-    for (const l of demoLabs) {
-      await this._putLocal(STORES.LABS, l);
+    if (lic && lic.laboratoireNom) {
+      const createdLab = await this.saveLaboratory({ nom: lic.laboratoireNom });
+      await this.setActiveLaboratoryId(createdLab.id);
     }
-    await this._putLocal(STORES.META, { key: 'active_lab_id', value: 'lab_medipharma' });
-
-    const demoRefMeds = [
-      { id: 'ref_1', laboId: 'lab_medipharma', nomCommercial: 'CARDIOVAL 80 mg', dci: 'Valsartan', dosage: '80 mg', formeGalenique: 'Comprimé', conditionnement: 'Boîte de 28', codeBarre: '3400930001122', seuilAlerteStock: 10 },
-      { id: 'ref_2', laboId: 'lab_medipharma', nomCommercial: 'AMOXIPRO 1 g', dci: 'Amoxicilline', dosage: '1 g', formeGalenique: 'Comprimé', conditionnement: 'Boîte de 12', codeBarre: '3400930002244', seuilAlerteStock: 10 },
-      { id: 'ref_3', laboId: 'lab_medipharma', nomCommercial: 'GASTROZEN 20 mg', dci: 'Oméprazole', dosage: '20 mg', formeGalenique: 'Gélule', conditionnement: 'Boîte de 14', codeBarre: '3400930005500', seuilAlerteStock: 12 },
-      { id: 'ref_4', laboId: 'lab_medipharma', nomCommercial: 'DENTASEPT 0,12 %', dci: 'Chlorhexidine', dosage: '0,12 %', formeGalenique: 'Sirop', conditionnement: 'Flacon 200 ml', codeBarre: '3400930006622', seuilAlerteStock: 8 },
-      { id: 'ref_5', laboId: 'lab_sanofi', nomCommercial: 'DIABNORM 850 mg', dci: 'Metformine', dosage: '850 mg', formeGalenique: 'Comprimé', conditionnement: 'Boîte de 30', codeBarre: '3400930003366', seuilAlerteStock: 10 },
-      { id: 'ref_6', laboId: 'lab_sanofi', nomCommercial: 'ALGIKALM 50 mg', dci: 'Kétoprofène', dosage: '50 mg', formeGalenique: 'Gélule', conditionnement: 'Boîte de 20', codeBarre: '3400930004488', seuilAlerteStock: 10 }
-    ];
-    for (const r of demoRefMeds) {
-      await this._putLocal(STORES.LAB_CATALOG, r);
-    }
-
-    const meds = [
-      {
-        id: 'med_cardioval',
-        nomCommercial: 'CARDIOVAL 80 mg',
-        dci: 'Valsartan',
-        dosage: '80 mg',
-        formeGalenique: 'Comprimé',
-        conditionnement: 'Boîte de 28',
-        codeBarre: '3400930001122',
-        numeroLot: 'CV26A14',
-        datePeremption: fmtDate(addDays(420)),
-        quantiteStockActuel: 42,
-        seuilAlerteStock: 10
-      },
-      {
-        id: 'med_amoxipro',
-        nomCommercial: 'AMOXIPRO 1 g',
-        dci: 'Amoxicilline',
-        dosage: '1 g',
-        formeGalenique: 'Comprimé',
-        conditionnement: 'Boîte de 12',
-        codeBarre: '3400930002244',
-        numeroLot: 'AX26B08',
-        datePeremption: fmtDate(addDays(310)),
-        quantiteStockActuel: 26,
-        seuilAlerteStock: 10
-      },
-      {
-        id: 'med_diabnorm',
-        nomCommercial: 'DIABNORM 850 mg',
-        dci: 'Metformine',
-        dosage: '850 mg',
-        formeGalenique: 'Comprimé',
-        conditionnement: 'Boîte de 30',
-        codeBarre: '3400930003366',
-        numeroLot: 'DB25C19',
-        datePeremption: fmtDate(addDays(58)), // Péremption proche (< 90 jours)
-        quantiteStockActuel: 18,
-        seuilAlerteStock: 10
-      },
-      {
-        id: 'med_algikalm',
-        nomCommercial: 'ALGIKALM 50 mg',
-        dci: 'Kétoprofène',
-        dosage: '50 mg',
-        formeGalenique: 'Gélule',
-        conditionnement: 'Boîte de 20',
-        codeBarre: '3400930004488',
-        numeroLot: 'AK26D02',
-        datePeremption: fmtDate(addDays(240)),
-        quantiteStockActuel: 6, // Stock faible (< 10)
-        seuilAlerteStock: 10
-      },
-      {
-        id: 'med_gastrozen',
-        nomCommercial: 'GASTROZEN 20 mg',
-        dci: 'Oméprazole',
-        dosage: '20 mg',
-        formeGalenique: 'Gélule',
-        conditionnement: 'Boîte de 14',
-        codeBarre: '3400930005500',
-        numeroLot: 'GZ26E11',
-        datePeremption: fmtDate(addDays(500)),
-        quantiteStockActuel: 35,
-        seuilAlerteStock: 12
-      },
-      {
-        id: 'med_dentasept',
-        nomCommercial: 'DENTASEPT 0,12 %',
-        dci: 'Chlorhexidine',
-        dosage: '0,12 %',
-        formeGalenique: 'Sirop',
-        conditionnement: 'Flacon 200 ml',
-        codeBarre: '3400930006622',
-        numeroLot: 'DS26F05',
-        datePeremption: fmtDate(addDays(290)),
-        quantiteStockActuel: 15,
-        seuilAlerteStock: 8
-      },
-      {
-        id: 'med_bronchovital',
-        nomCommercial: 'BRONCHOVITAL 200 mg',
-        dci: 'Acétylcystéine',
-        dosage: '200 mg',
-        formeGalenique: 'Sachet',
-        conditionnement: 'Boîte de 20',
-        codeBarre: '3400930007744',
-        numeroLot: 'BV24Z09',
-        datePeremption: fmtDate(addDays(-12)), // Périmé (rouge)
-        quantiteStockActuel: 4,
-        seuilAlerteStock: 10
-      }
-    ];
-
-    for (const m of meds) {
-      await this._putLocal(STORES.MEDICATIONS, m);
-    }
-
-    const practitioners = [
-      {
-        id: 'prac_benali',
-        titre: 'Dr.',
-        nomComplet: 'Karim Benali',
-        profession: 'Médecin',
-        specialite: 'Cardiologue',
-        lieuExercice: 'Cabinet Cœur & Santé, Av. Habib Bourguiba — Tunis',
-        telephone: '+216 71 320 110',
-        notes: 'Reçoit sans RDV entre 12h et 13h.'
-      },
-      {
-        id: 'prac_trabelsi',
-        titre: 'Pr.',
-        nomComplet: 'Leila Trabelsi',
-        profession: 'Médecin',
-        specialite: 'Endocrinologue',
-        lieuExercice: 'CHU La Rabta, Service Endocrinologie — Tunis',
-        telephone: '+216 71 578 200',
-        notes: 'Staff médical le mercredi matin.'
-      },
-      {
-        id: 'prac_khelifi',
-        titre: 'Pharm.',
-        nomComplet: 'Amine Khelifi',
-        profession: 'Pharmacien',
-        specialite: 'Officine',
-        lieuExercice: 'Pharmacie El Manar II — Tunis',
-        telephone: '+216 71 884 410',
-        notes: 'Forte rotation en antibiothérapie et gastro.'
-      },
-      {
-        id: 'prac_gharbi',
-        titre: 'Dr.',
-        nomComplet: 'Yasmine Gharbi',
-        profession: 'Dentiste',
-        specialite: 'Chirurgien-dentiste',
-        lieuExercice: 'Centre Dentaire Les Berges du Lac — Tunis',
-        telephone: '+216 71 961 305',
-        notes: 'Intéressée par les bains de bouche et antalgiques.'
-      },
-      {
-        id: 'prac_mansouri',
-        titre: 'Dr.',
-        nomComplet: 'Nabil Mansouri',
-        profession: 'Médecin',
-        specialite: 'Médecin Généraliste',
-        lieuExercice: 'Polyclinique Ennasr II — Ariana',
-        telephone: '+216 70 823 900',
-        notes: ''
-      },
-      {
-        id: 'prac_zouari',
-        titre: 'Pharm.',
-        nomComplet: 'Ines Zouari',
-        profession: 'Pharmacien',
-        specialite: 'Pharmacie de nuit',
-        lieuExercice: 'Pharmacie Centrale La Marsa — Marsa',
-        telephone: '+216 71 740 880',
-        notes: ''
-      },
-      {
-        id: 'prac_hamdi',
-        titre: 'Dr.',
-        nomComplet: 'Mehdi Hamdi',
-        profession: 'Dentiste',
-        specialite: 'Implantologie',
-        lieuExercice: 'Clinique Dentaire El Ghazela — Ariana',
-        telephone: '+216 70 680 120',
-        notes: ''
-      }
-    ];
-
-    for (const p of practitioners) {
-      await this._putLocal(STORES.PRACTITIONERS, p);
-    }
-
-    // Mouvements réalistes : Entrées labo + Remises aujourd'hui, cette semaine, ce mois et plus tôt dans l'année
-    const rawMovements = [
-      // Entrées Labo
-      {
-        id: 'mov_demo_ent1',
-        typeMouvement: 'ENTREE_LABO',
-        dateHeure: isoAtOffset(-15, 8, 30),
-        med: meds[0],
-        quantite: 60,
-        prac: null,
-        commentaire: 'Dotation mensuelle Labo BL-2026-089'
-      },
-      {
-        id: 'mov_demo_ent2',
-        typeMouvement: 'ENTREE_LABO',
-        dateHeure: isoAtOffset(-10, 9, 0),
-        med: meds[4],
-        quantite: 50,
-        prac: null,
-        commentaire: 'Réassortiment secteur Grand Tunis'
-      },
-      // Remises AUJOURD'HUI (pour tester Rapport Journalier & KPI du jour)
-      {
-        id: 'mov_demo_t1',
-        typeMouvement: 'REMISE_PRATICIEN',
-        dateHeure: isoAtOffset(0, 9, 15),
-        med: meds[0],
-        quantite: 6,
-        prac: practitioners[0],
-        commentaire: 'Visite matinale — suivi hypertension'
-      },
-      {
-        id: 'mov_demo_t2',
-        typeMouvement: 'REMISE_PRATICIEN',
-        dateHeure: isoAtOffset(0, 9, 20),
-        med: meds[4],
-        quantite: 4,
-        prac: practitioners[0],
-        commentaire: 'Protection gastrique associée'
-      },
-      {
-        id: 'mov_demo_t3',
-        typeMouvement: 'REMISE_PRATICIEN',
-        dateHeure: isoAtOffset(0, 10, 5),
-        med: meds[5],
-        quantite: 5,
-        prac: practitioners[3],
-        commentaire: 'Échantillons post-extraction'
-      },
-      {
-        id: 'mov_demo_t4',
-        typeMouvement: 'REMISE_PRATICIEN',
-        dateHeure: isoAtOffset(0, 10, 10),
-        med: meds[3],
-        quantite: 3,
-        prac: practitioners[3],
-        commentaire: 'Antalgie post-opératoire'
-      },
-      // Remises CETTE SEMAINE (J-1, J-2)
-      {
-        id: 'mov_demo_w1',
-        typeMouvement: 'REMISE_PRATICIEN',
-        dateHeure: isoAtOffset(-1, 11, 30),
-        med: meds[1],
-        quantite: 8,
-        prac: practitioners[2],
-        commentaire: 'Présentation nouveau conditionnement'
-      },
-      {
-        id: 'mov_demo_w2',
-        typeMouvement: 'REMISE_PRATICIEN',
-        dateHeure: isoAtOffset(-2, 14, 45),
-        med: meds[2],
-        quantite: 10,
-        prac: practitioners[1],
-        commentaire: 'Service endocrinologie — patients nouvellement diagnostiqués'
-      },
-      // Remises CE MOIS (J-9, J-12)
-      {
-        id: 'mov_demo_m1',
-        typeMouvement: 'REMISE_PRATICIEN',
-        dateHeure: isoAtOffset(-5, 10, 20),
-        med: meds[1],
-        quantite: 6,
-        prac: practitioners[4],
-        commentaire: 'Visite polyclinique'
-      },
-      {
-        id: 'mov_demo_m2',
-        typeMouvement: 'REMISE_PRATICIEN',
-        dateHeure: isoAtOffset(-6, 16, 10),
-        med: meds[4],
-        quantite: 8,
-        prac: practitioners[5],
-        commentaire: 'Pharmacie de garde'
-      },
-      {
-        id: 'mov_demo_m3',
-        typeMouvement: 'REMISE_PRATICIEN',
-        dateHeure: isoAtOffset(-11, 11, 0),
-        med: meds[5],
-        quantite: 4,
-        prac: practitioners[6],
-        commentaire: 'Chirurgie implantaire'
-      },
-      // Remises PLUS TÔT DANS L'ANNÉE (pour Rapport Annuel)
-      {
-        id: 'mov_demo_y1',
-        typeMouvement: 'REMISE_PRATICIEN',
-        dateHeure: isoAtOffset(-45, 9, 40),
-        med: meds[0],
-        quantite: 12,
-        prac: practitioners[0],
-        commentaire: 'Lancement campagne cardio Q4'
-      },
-      {
-        id: 'mov_demo_y2',
-        typeMouvement: 'REMISE_PRATICIEN',
-        dateHeure: isoAtOffset(-75, 15, 15),
-        med: meds[2],
-        quantite: 10,
-        prac: practitioners[1],
-        commentaire: 'Journée mondiale du diabète'
-      }
-    ];
-
-    for (const item of rawMovements) {
-      const m = {
-        id: item.id,
-        typeMouvement: item.typeMouvement,
-        dateHeure: item.dateHeure,
-        medicamentId: item.med.id,
-        medicamentNomSnapshot: `${item.med.nomCommercial} (${item.med.dci} ${item.med.dosage})`,
-        medicamentDciSnapshot: item.med.dci,
-        medicamentDosageSnapshot: item.med.dosage,
-        numeroLot: item.med.numeroLot,
-        quantite: item.quantite,
-        praticienId: item.prac ? item.prac.id : null,
-        praticienNomSnapshot: item.prac ? `${item.prac.titre} ${item.prac.nomComplet}` : null,
-        praticienProfessionSnapshot: item.prac ? item.prac.profession : null,
-        praticienSpecialiteSnapshot: item.prac ? item.prac.specialite : null,
-        praticienLieuExerciceSnapshot: item.prac ? item.prac.lieuExercice : null,
-        commentaire: item.commentaire
-      };
-      await this._putLocal(STORES.MOVEMENTS, m);
-    }
-
     await this._notifySyncChange();
   }
 }

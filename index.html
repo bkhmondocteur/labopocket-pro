@@ -115,9 +115,9 @@
             <p id="dash-lab-zone">Préparez vos visites et tracez chaque remise d'échantillon.</p>
           </div>
           <div class="welcome-actions-inline">
-            <button type="button" class="btn btn-gold btn-sm" id="btn-load-demo-banner">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-              Charger Démo
+            <button type="button" class="btn btn-gold btn-sm" id="btn-banner-meds-labs">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="21" x2="9" y2="9"/></svg>
+              Médicaments / Excel Labo
             </button>
           </div>
         </div>
@@ -219,28 +219,45 @@
         <div class="view-header">
           <div>
             <h2>Stock d'Échantillons</h2>
-            <p class="view-subtitle">Lots, dates de péremption et approvisionnements laboratoire</p>
+            <p class="view-subtitle">Médicaments par laboratoire, lots, péremptions et codes QR / barres</p>
           </div>
-          <button type="button" class="btn btn-gold" id="btn-add-supply">
-            + Approvisionnement Labo
-          </button>
+          <div class="export-actions-group">
+            <button type="button" class="btn btn-outline btn-sm" id="btn-stock-dl-template">
+              Modèle Excel
+            </button>
+            <label class="btn btn-navy btn-sm file-btn-label">
+              Importer Excel (.xlsx)
+              <input type="file" id="input-stock-import-excel" accept=".xlsx,.xls,.csv,.json" hidden />
+            </label>
+            <button type="button" class="btn btn-gold btn-sm" id="btn-stock-add-med">
+              + Ajouter médicament
+            </button>
+            <button type="button" class="btn btn-outline btn-sm" id="btn-add-supply">
+              + Entrée / Retour
+            </button>
+          </div>
         </div>
 
         <div class="toolbar card">
           <div class="search-input-group">
             <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-            <input type="search" id="stock-search-input" placeholder="Rechercher par nom, DCI, lot ou code-barres…" autocomplete="off" />
-            <button type="button" class="btn-scan-inline" id="btn-scan-stock" title="Scanner un code-barres ou DataMatrix">
+            <input type="search" id="stock-search-input" placeholder="Rechercher par nom, DCI, lot, code QR ou code-barres…" autocomplete="off" />
+            <button type="button" class="btn-scan-inline" id="btn-scan-stock" title="Scanner un code-barres, QR Code ou DataMatrix">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><line x1="7" y1="12" x2="17" y2="12"/></svg>
               Scanner
             </button>
           </div>
-          <div class="chip-row" id="stock-filter-chips">
-            <button type="button" class="chip active" data-stock-filter="all">Tous</button>
-            <button type="button" class="chip" data-stock-filter="ok">Disponibles</button>
-            <button type="button" class="chip" data-stock-filter="low">Stock faible</button>
-            <button type="button" class="chip" data-stock-filter="expiring">Péremption &lt; 90j</button>
-            <button type="button" class="chip" data-stock-filter="critical">Rupture / Périmé</button>
+          <div class="filter-row-dual">
+            <div class="chip-row" id="stock-filter-chips">
+              <button type="button" class="chip active" data-stock-filter="all">Tous</button>
+              <button type="button" class="chip" data-stock-filter="ok">Disponibles</button>
+              <button type="button" class="chip" data-stock-filter="low">Stock faible</button>
+              <button type="button" class="chip" data-stock-filter="expiring">Péremption &lt; 90j</button>
+              <button type="button" class="chip" data-stock-filter="critical">Rupture / Périmé</button>
+            </div>
+            <select id="stock-lab-filter" class="select-compact" aria-label="Filtrer par laboratoire">
+              <option value="">Tous les laboratoires</option>
+            </select>
           </div>
         </div>
 
@@ -599,64 +616,61 @@
         </div>
 
         <div id="med-fields-group">
-          <div class="form-group" id="med-lab-picker-group">
-            <label for="med-lab-catalog-select">Pré-remplir depuis la base du laboratoire</label>
-            <select id="med-lab-catalog-select">
-              <option value="">— Saisie libre ou choisir dans le catalogue labo —</option>
-            </select>
+          <div class="form-grid-2">
+            <div class="form-group">
+              <label for="med-labo-id">Laboratoire</label>
+              <select id="med-labo-id"></select>
+            </div>
+            <div class="form-group" id="med-lab-picker-group">
+              <label for="med-lab-catalog-select">Pré-remplir depuis le catalogue du labo</label>
+              <select id="med-lab-catalog-select">
+                <option value="">— Saisie libre ou choisir un produit —</option>
+              </select>
+            </div>
           </div>
 
           <div class="form-grid-2">
             <div class="form-group">
-              <label for="med-nom">Nom commercial *</label>
-              <input type="text" id="med-nom" required placeholder="Ex : CARDIOVAL 80 mg" />
+              <label for="med-nom">Nom du médicament *</label>
+              <input type="text" id="med-nom" required placeholder="Ex : Nom commercial du médicament" />
             </div>
             <div class="form-group">
-              <label for="med-dci">DCI *</label>
-              <input type="text" id="med-dci" required placeholder="Ex : Valsartan" />
+              <label for="med-dci">DCI</label>
+              <input type="text" id="med-dci" placeholder="Ex : Principe actif (DCI)" />
             </div>
           </div>
 
           <div class="form-grid-3">
             <div class="form-group">
-              <label for="med-dosage">Dosage *</label>
-              <input type="text" id="med-dosage" required placeholder="Ex : 80 mg" />
-            </div>
-            <div class="form-group">
               <label for="med-forme">Forme galénique</label>
-              <select id="med-forme">
-                <option value="Comprimé">Comprimé</option>
-                <option value="Gélule">Gélule</option>
-                <option value="Sirop">Sirop</option>
-                <option value="Injectable">Injectable</option>
-                <option value="Sachet">Sachet</option>
-                <option value="Crème / Gel">Crème / Gel</option>
-                <option value="Collyre">Collyre</option>
-                <option value="Spray">Spray</option>
-              </select>
+              <input type="text" id="med-forme" list="forme-galenique-options" value="Comprimé" placeholder="Comprimé, Gélule, Sirop…" />
             </div>
             <div class="form-group">
-              <label for="med-cond">Conditionnement</label>
-              <input type="text" id="med-cond" placeholder="Ex : Boîte de 30" />
+              <label for="med-cond">Boîte / Flacon de combien</label>
+              <input type="text" id="med-cond" placeholder="Ex : Boîte de 30, Flacon 150 ml" />
+            </div>
+            <div class="form-group">
+              <label for="med-dosage">Dosage (optionnel)</label>
+              <input type="text" id="med-dosage" placeholder="Ex : 500 mg, 0,12 %" />
             </div>
           </div>
 
           <div class="form-group">
-            <label for="med-barcode">Code-barres (EAN13 / DataMatrix)</label>
+            <label for="med-barcode">Code QR / Code-barres (EAN / GTIN / DataMatrix)</label>
             <div class="input-with-btn">
-              <input type="text" id="med-barcode" placeholder="Ex : 3400930001122" />
+              <input type="text" id="med-barcode" placeholder="Ex : EAN-13 ou chaîne QR / DataMatrix" />
               <button type="button" class="btn btn-navy btn-sm" id="btn-scan-med-form">Scanner</button>
             </div>
           </div>
 
           <div class="form-grid-3">
             <div class="form-group">
-              <label for="med-lot">Numéro de Lot *</label>
-              <input type="text" id="med-lot" required placeholder="Ex : LOT26A04" />
+              <label for="med-lot">Numéro du lot</label>
+              <input type="text" id="med-lot" placeholder="Ex : LOT26A04" />
             </div>
             <div class="form-group">
-              <label for="med-expiry">Date de péremption *</label>
-              <input type="date" id="med-expiry" required />
+              <label for="med-expiry">Date de péremption</label>
+              <input type="date" id="med-expiry" />
             </div>
             <div class="form-group">
               <label for="med-threshold">Seuil alerte stock</label>
@@ -667,8 +681,8 @@
 
         <div class="form-grid-2">
           <div class="form-group">
-            <label for="med-qty" id="med-qty-label">Quantité reçue (boîtes) *</label>
-            <input type="number" id="med-qty" min="1" required value="20" />
+            <label for="med-qty" id="med-qty-label">Quantité (optionnelle)</label>
+            <input type="number" id="med-qty" min="0" value="0" />
           </div>
           <div class="form-group">
             <label for="med-comment">Commentaire / Bon de livraison</label>
@@ -677,6 +691,7 @@
         </div>
 
         <div class="modal-footer">
+          <button type="button" class="btn btn-danger-outline btn-sm hidden" id="btn-delete-med-modal">Supprimer</button>
           <button type="button" class="btn btn-outline" data-close-modal="modal-medication">Annuler</button>
           <button type="submit" class="btn btn-gold">Enregistrer</button>
         </div>
@@ -821,7 +836,7 @@
           <button type="button" class="chip" data-profile-tab="practitioners_db">Base Praticiens</button>
           <button type="button" class="chip" data-profile-tab="backup">Sauvegarde &amp; Restauration</button>
           <button type="button" class="chip" data-profile-tab="cloud">Firebase Cloud</button>
-          <button type="button" class="chip" data-profile-tab="demo">Démo &amp; Reset</button>
+          <button type="button" class="chip" data-profile-tab="demo">Réinitialisation</button>
         </div>
 
         <!-- Onglet Profil & Signature -->
@@ -878,7 +893,7 @@
         <!-- Onglet Médicaments par Laboratoire -->
         <div class="profile-tab-panel hidden" data-panel="labs">
           <div class="info-box">
-            <strong>Base de médicaments spécifique par laboratoire :</strong> Créez ou sélectionnez un laboratoire, importez sa liste officielle d'échantillons (Excel `.xlsx`, CSV ou JSON) ou ajoutez des références manuellement pour alimenter votre stock en 1 clic.
+            <strong>Catalogue libre par laboratoire :</strong> Aucune base prédéfinie n'est imposée. Chaque laboratoire ajoute librement ses médicaments <strong>un par un</strong> ou par <strong>import Excel (.xlsx / .csv)</strong> avec : <em>Nom du médicament, DCI, Forme galénique, Boîte/Flacon de combien, Date de péremption, Numéro du lot, Code QR ou Code-barres et Quantité (optionnelle)</em>. Les références ajoutées alimentent directement votre stock.
           </div>
 
           <div class="settings-section-card">
@@ -890,7 +905,7 @@
               <div class="form-group">
                 <label for="settings-new-lab-name">Créer un nouveau laboratoire</label>
                 <div class="input-with-btn">
-                  <input type="text" id="settings-new-lab-name" placeholder="Ex : PFIZER, SANOFI, PIERRE FABRE…" />
+                  <input type="text" id="settings-new-lab-name" placeholder="Ex : Nom du laboratoire…" />
                   <button type="button" class="btn btn-gold btn-sm" id="btn-create-lab">+ Créer</button>
                 </div>
               </div>
@@ -900,46 +915,68 @@
               <button type="button" class="btn btn-navy btn-xs" id="btn-set-active-lab">Définir comme laboratoire actif</button>
               <button type="button" class="btn btn-outline btn-xs" id="btn-dl-lab-template">Modèle Excel (.xlsx)</button>
               <label class="btn btn-gold btn-xs file-btn-label">
-                Importer base Labo (.xlsx/.csv/.json)
+                Importer Excel (.xlsx/.csv/.json)
                 <input type="file" id="input-import-lab-meds" accept=".xlsx,.xls,.csv,.json" hidden />
               </label>
-              <button type="button" class="btn btn-outline btn-xs" id="btn-export-lab-meds">Exporter base Labo (.xlsx)</button>
+              <button type="button" class="btn btn-outline btn-xs" id="btn-export-lab-meds">Exporter (.xlsx)</button>
               <button type="button" class="btn btn-danger-outline btn-xs" id="btn-delete-lab">Supprimer Labo</button>
             </div>
+
+            <label class="checkbox-inline mt-1">
+              <input type="checkbox" id="chk-replace-lab-meds" />
+              <span>Remplacer les médicaments existants de ce laboratoire lors de l'import Excel</span>
+            </label>
           </div>
 
           <form id="form-add-lab-med" class="settings-section-card">
-            <h4 class="settings-sub-title">Ajouter une référence au laboratoire sélectionné</h4>
+            <h4 class="settings-sub-title">Ajouter un médicament au laboratoire sélectionné (1 par 1)</h4>
             <div class="form-grid-3">
               <div class="form-group">
-                <label for="labmed-nom">Nom commercial *</label>
-                <input type="text" id="labmed-nom" required placeholder="Ex : CARDIOVAL 80 mg" />
+                <label for="labmed-nom">Nom du médicament *</label>
+                <input type="text" id="labmed-nom" required placeholder="Ex : Nom du médicament" />
               </div>
               <div class="form-group">
                 <label for="labmed-dci">DCI</label>
-                <input type="text" id="labmed-dci" placeholder="Ex : Valsartan" />
+                <input type="text" id="labmed-dci" placeholder="Ex : Principe actif (DCI)" />
               </div>
               <div class="form-group">
-                <label for="labmed-dosage">Dosage</label>
-                <input type="text" id="labmed-dosage" placeholder="Ex : 80 mg" />
+                <label for="labmed-forme">Forme galénique</label>
+                <input type="text" id="labmed-forme" list="forme-galenique-options" value="Comprimé" placeholder="Comprimé, Gélule, Sirop…" />
               </div>
             </div>
             <div class="form-grid-3">
               <div class="form-group">
-                <label for="labmed-forme">Forme</label>
-                <input type="text" id="labmed-forme" value="Comprimé" placeholder="Comprimé, Gélule, Sirop…" />
+                <label for="labmed-cond">Boîte / Flacon de combien</label>
+                <input type="text" id="labmed-cond" placeholder="Ex : Boîte de 30, Flacon 150 ml" />
               </div>
               <div class="form-group">
-                <label for="labmed-cond">Conditionnement</label>
-                <input type="text" id="labmed-cond" placeholder="Ex : Boîte de 30" />
+                <label for="labmed-expiry">Date de péremption</label>
+                <input type="date" id="labmed-expiry" />
               </div>
               <div class="form-group">
-                <label for="labmed-barcode">Code-barres EAN/GTIN</label>
-                <input type="text" id="labmed-barcode" placeholder="Ex : 3400930001122" />
+                <label for="labmed-lot">Numéro du lot</label>
+                <input type="text" id="labmed-lot" placeholder="Ex : LOT-2026-A1" />
+              </div>
+            </div>
+            <div class="form-grid-3">
+              <div class="form-group">
+                <label for="labmed-barcode">Code QR / Code-barres</label>
+                <div class="input-with-btn">
+                  <input type="text" id="labmed-barcode" placeholder="EAN-13, QR ou DataMatrix" />
+                  <button type="button" class="btn btn-navy btn-xs" id="btn-scan-labmed-form">Scanner</button>
+                </div>
+              </div>
+              <div class="form-group">
+                <label for="labmed-qty">Quantité (optionnelle)</label>
+                <input type="number" id="labmed-qty" min="0" placeholder="Ex : 20 (optionnel)" />
+              </div>
+              <div class="form-group">
+                <label for="labmed-dosage">Dosage (optionnel)</label>
+                <input type="text" id="labmed-dosage" placeholder="Ex : 500 mg" />
               </div>
             </div>
             <div class="cloud-btn-row">
-              <button type="submit" class="btn btn-navy btn-sm">+ Ajouter à la base du laboratoire</button>
+              <button type="submit" class="btn btn-navy btn-sm">+ Ajouter ce médicament au laboratoire et au stock</button>
             </div>
           </form>
 
@@ -1044,7 +1081,7 @@
           <div class="form-grid-3">
             <div class="form-group">
               <label for="fb-lab-id">ID Laboratoire (`laboratoireId`)</label>
-              <input type="text" id="fb-lab-id" placeholder="Ex : labo-medipharma" />
+              <input type="text" id="fb-lab-id" placeholder="Ex : mon-laboratoire" />
             </div>
             <div class="form-group">
               <label for="fb-auth-email">Email Délégué</label>
@@ -1064,15 +1101,12 @@
           </div>
         </div>
 
-        <!-- Onglet Données Démo -->
+        <!-- Onglet Réinitialisation -->
         <div class="profile-tab-panel hidden" data-panel="demo">
           <div class="info-box">
-            <strong>Jeu de données de démonstration :</strong> Charge un catalogue réaliste de médicaments, un annuaire de médecins/pharmaciens/dentistes et des mouvements répartis sur aujourd'hui, cette semaine, ce mois et cette année pour tester tous les rapports instantanément.
+            <strong>Remise à zéro de la base locale :</strong> Supprime toutes les données enregistrées sur cet appareil (médicaments, laboratoires, praticiens et historique de mouvements) tout en conservant votre licence et votre dossier de sauvegarde.
           </div>
           <div class="demo-actions-stack">
-            <button type="button" class="btn btn-gold" id="btn-demo-load-modal">
-              Charger / Réinitialiser les données de démonstration
-            </button>
             <button type="button" class="btn btn-danger-outline" id="btn-demo-clear-all">
               Vider toute la base locale (remise à zéro)
             </button>
@@ -1081,6 +1115,25 @@
       </div>
     </div>
   </div>
+
+  <datalist id="forme-galenique-options">
+    <option value="Comprimé"></option>
+    <option value="Comprimé pelliculé"></option>
+    <option value="Comprimé effervescent"></option>
+    <option value="Gélule"></option>
+    <option value="Sirop"></option>
+    <option value="Solution buvable"></option>
+    <option value="Suspension buvable"></option>
+    <option value="Flacon"></option>
+    <option value="Injectable"></option>
+    <option value="Sachet"></option>
+    <option value="Crème / Gel"></option>
+    <option value="Pommade"></option>
+    <option value="Collyre"></option>
+    <option value="Spray"></option>
+    <option value="Suppositoire"></option>
+    <option value="Gouttes"></option>
+  </datalist>
 
   <!-- Conteneur de Toasts -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>

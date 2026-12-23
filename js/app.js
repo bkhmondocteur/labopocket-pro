@@ -18,6 +18,7 @@
     labCatalog: [],
     activeLabCatalog: [],
     stockFilter: 'all',
+    stockLabFilter: '',
     stockSearch: '',
     pracProfessionFilter: 'Tous',
     pracLocationFilter: '',
@@ -65,6 +66,16 @@
     const d = new Date(`${dateStr}T00:00:00`);
     if (Number.isNaN(d.getTime())) return dateStr;
     return d.toLocaleDateString('fr-FR');
+  }
+
+  function formatMedTitle(med) {
+    if (!med) return '';
+    return med.dosage ? `${med.nomCommercial} (${med.dosage})` : med.nomCommercial;
+  }
+
+  function formatMedSubtitle(med) {
+    if (!med) return '';
+    return [med.dci, med.formeGalenique, med.conditionnement].filter(Boolean).join(' • ');
   }
 
   function openModal(id) {
@@ -209,8 +220,8 @@
           ({ med, st }) => `
           <div class="compact-item">
             <div class="compact-item-main">
-              <div class="compact-item-title">${esc(med.nomCommercial)} (${esc(med.dosage)})</div>
-              <div class="compact-item-sub">Lot ${esc(med.numeroLot)} • Exp. ${formatDateFR(med.datePeremption)} • Stock : ${med.quantiteStockActuel}</div>
+              <div class="compact-item-title">${esc(formatMedTitle(med))}</div>
+              <div class="compact-item-sub">Lot ${esc(med.numeroLot || 'N/A')} • Exp. ${formatDateFR(med.datePeremption)} • Stock : ${med.quantiteStockActuel}</div>
             </div>
             <span class="status-pill pill-${st.severity === 'danger' ? 'danger' : 'warn'}">${esc(st.label)}</span>
           </div>`
@@ -221,7 +232,7 @@
     // Derniers mouvements
     const recentContainer = document.getElementById('dash-recent-movements');
     if (state.movements.length === 0) {
-      recentContainer.innerHTML = `<div class="empty-state-mini">Aucun mouvement enregistré. Utilisez « Charger Démo » ou enregistrez une remise.</div>`;
+      recentContainer.innerHTML = `<div class="empty-state-mini">Aucun mouvement enregistré. Ajoutez vos médicaments (1 par 1 ou via Excel) et enregistrez une remise.</div>`;
     } else {
       recentContainer.innerHTML = state.movements
         .slice(0, 5)
@@ -251,10 +262,22 @@
   // ==================== VUE 2 : STOCK D'ÉCHANTILLONS ====================
 
   function renderStock() {
+    const labFilterEl = document.getElementById('stock-lab-filter');
+    if (labFilterEl) {
+      labFilterEl.innerHTML =
+        `<option value="">Tous les laboratoires</option>` +
+        state.laboratories.map((l) => `<option value="${esc(l.id)}">${esc(l.nom)}</option>`).join('');
+      if (state.stockLabFilter && !state.laboratories.some((l) => l.id === state.stockLabFilter)) {
+        state.stockLabFilter = '';
+      }
+      labFilterEl.value = state.stockLabFilter;
+    }
+
     const container = document.getElementById('stock-list-container');
     const q = state.stockSearch.trim().toLowerCase();
 
     const filtered = state.medications.filter((med) => {
+      if (state.stockLabFilter && med.laboId !== state.stockLabFilter) return false;
       const st = window.LaboDB.getMedicationStatus(med);
       if (state.stockFilter === 'ok' && st.severity !== 'ok') return false;
       if (state.stockFilter === 'low' && !st.isLow && !st.isOut) return false;
@@ -262,12 +285,16 @@
       if (state.stockFilter === 'critical' && !st.isOut && !st.isExpired) return false;
 
       if (!q) return true;
-      const hay = `${med.nomCommercial} ${med.dci} ${med.dosage} ${med.numeroLot} ${med.codeBarre}`.toLowerCase();
+      const hay = `${med.nomCommercial} ${med.dci} ${med.dosage} ${med.formeGalenique} ${med.conditionnement} ${med.numeroLot} ${med.codeBarre} ${med.laboNom || ''}`.toLowerCase();
       return hay.includes(q);
     });
 
     if (filtered.length === 0) {
-      container.innerHTML = `<div class="empty-state">Aucun médicament ne correspond à votre recherche ou filtre.</div>`;
+      const msg =
+        state.medications.length === 0
+          ? 'Aucun médicament enregistré pour le moment. Cliquez sur « + Ajouter médicament » ou « Importer Excel (.xlsx) » pour créer la base de votre laboratoire.'
+          : 'Aucun médicament ne correspond à votre recherche ou filtre.';
+      container.innerHTML = `<div class="empty-state">${msg}</div>`;
       return;
     }
 
@@ -276,28 +303,29 @@
         const st = window.LaboDB.getMedicationStatus(med);
         const cardCls = st.severity === 'danger' ? 'status-danger' : st.severity === 'warn' ? 'status-warn' : '';
         const pillCls = st.severity === 'danger' ? 'pill-danger' : st.severity === 'warn' ? 'pill-warn' : 'pill-ok';
+        const sub = formatMedSubtitle(med);
 
         return `
         <article class="card stock-card ${cardCls}">
           <div class="card-top-row">
             <div>
-              <h3 class="card-title-main">${esc(med.nomCommercial)}</h3>
-              <p class="card-sub-main">${esc(med.dci)} • ${esc(med.dosage)} • ${esc(med.formeGalenique)}</p>
+              <h3 class="card-title-main">${esc(formatMedTitle(med))}</h3>
+              ${sub ? `<p class="card-sub-main">${esc(sub)}</p>` : ''}
             </div>
             <span class="status-pill ${pillCls}">${esc(st.label)}</span>
           </div>
 
           <div class="meta-tags">
-            <span class="meta-tag">Lot : <strong>${esc(med.numeroLot)}</strong></span>
+            ${med.laboNom ? `<span class="meta-tag">Labo : <strong>${esc(med.laboNom)}</strong></span>` : ''}
+            <span class="meta-tag">Lot : <strong>${esc(med.numeroLot || 'N/A')}</strong></span>
             <span class="meta-tag">Exp : <strong>${formatDateFR(med.datePeremption)}</strong></span>
-            ${med.conditionnement ? `<span class="meta-tag">${esc(med.conditionnement)}</span>` : ''}
-            ${med.codeBarre ? `<span class="meta-tag">EAN : ${esc(med.codeBarre)}</span>` : ''}
+            ${med.codeBarre ? `<span class="meta-tag">QR/Code : ${esc(med.codeBarre)}</span>` : ''}
           </div>
 
           <div class="stock-qty-bar">
             <div>
               <span class="qty-big">${med.quantiteStockActuel}</span>
-              <span class="card-sub-main">boîte(s) (seuil ${med.seuilAlerteStock})</span>
+              <span class="card-sub-main">boîte(s)/flacon(s) (seuil ${med.seuilAlerteStock})</span>
             </div>
             <div class="card-actions-row">
               <button type="button" class="btn btn-outline btn-xs" data-med-action="edit" data-med-id="${esc(med.id)}">Éditer</button>
@@ -323,7 +351,7 @@
 
     existingSelect.innerHTML = state.medications.length
       ? state.medications
-          .map((m) => `<option value="${esc(m.id)}">${esc(m.nomCommercial)} (${esc(m.dosage)}) — Stock : ${m.quantiteStockActuel}</option>`)
+          .map((m) => `<option value="${esc(m.id)}">${esc(formatMedTitle(m))} — Stock : ${m.quantiteStockActuel}</option>`)
           .join('')
       : '<option value="">Aucun produit existant</option>';
 
@@ -337,7 +365,7 @@
     document.getElementById('med-supply-lot').value = '';
     document.getElementById('med-supply-expiry').value = '';
     document.getElementById('med-comment').value = '';
-    document.getElementById('med-qty').value = mode === 'new_or_edit' && medId ? 0 : 20;
+    document.getElementById('med-qty').value = mode === 'new_or_edit' && !medId ? 0 : 20;
 
     syncMedicationModalFields();
     openModal('modal-medication');
@@ -363,7 +391,7 @@
       if (parsed.lot) document.getElementById('med-supply-lot').value = parsed.lot;
       if (parsed.expiry) document.getElementById('med-supply-expiry').value = parsed.expiry;
 
-      banner.innerHTML = `<strong>Code reconnu :</strong> ${esc(found.nomCommercial)} (${esc(found.dosage)}) — Stock actuel : <strong>${found.quantiteStockActuel}</strong>${
+      banner.innerHTML = `<strong>Code reconnu :</strong> ${esc(formatMedTitle(found))} — Stock actuel : <strong>${found.quantiteStockActuel}</strong>${
         metaDetails ? `<div style="margin-top:0.25rem;">${metaDetails}</div>` : ''
       }`;
       banner.classList.remove('hidden');
@@ -442,7 +470,7 @@
       <div style="margin-top:0.35rem;">
         ${
           found
-            ? `<strong>Produit :</strong> ${esc(found.nomCommercial)} (${esc(found.dosage)}) — Stock : <strong>${found.quantiteStockActuel}</strong> boîte(s)`
+            ? `<strong>Produit :</strong> ${esc(formatMedTitle(found))} — Stock : <strong>${found.quantiteStockActuel}</strong> boîte(s)`
             : `<span style="color:var(--warn);font-weight:600;">Code non encore répertorié dans votre catalogue</span>`
         }
       </div>
@@ -457,56 +485,76 @@
     const qtyLabel = document.getElementById('med-qty-label');
     const qtyInput = document.getElementById('med-qty');
     const editId = document.getElementById('med-id').value;
+    const delBtn = document.getElementById('btn-delete-med-modal');
+
+    if (delBtn) {
+      delBtn.classList.toggle('hidden', !(mode === 'new_or_edit' && Boolean(editId)));
+    }
 
     if (mode === 'add_existing') {
       existingGroup.classList.remove('hidden');
       fieldsGroup.classList.add('hidden');
-      qtyLabel.textContent = 'Quantité reçue du laboratoire (boîtes) *';
+      qtyLabel.textContent = 'Quantité reçue du laboratoire *';
       qtyInput.min = '1';
       if (Number(qtyInput.value) < 1) qtyInput.value = '20';
     } else if (mode === 'return_expired') {
       existingGroup.classList.remove('hidden');
       fieldsGroup.classList.add('hidden');
-      qtyLabel.textContent = 'Quantité retournée / détruite (boîtes) *';
+      qtyLabel.textContent = 'Quantité retournée / détruite *';
       qtyInput.min = '1';
       if (Number(qtyInput.value) < 1) qtyInput.value = '1';
     } else {
       existingGroup.classList.add('hidden');
       fieldsGroup.classList.remove('hidden');
 
+      const labSel = document.getElementById('med-labo-id');
+      if (labSel) {
+        labSel.innerHTML =
+          `<option value="">— Général / Non rattaché —</option>` +
+          state.laboratories.map((l) => `<option value="${esc(l.id)}">${esc(l.nom)}</option>`).join('');
+      }
+
       const labPicker = document.getElementById('med-lab-catalog-select');
       const labPickerGroup = document.getElementById('med-lab-picker-group');
       if (labPicker && labPickerGroup) {
         labPicker.innerHTML =
-          `<option value="">— Saisie libre ou choisir dans la base du laboratoire —</option>` +
+          `<option value="">— Saisie libre ou choisir dans le catalogue labo —</option>` +
           state.activeLabCatalog
-            .map((item) => `<option value="${esc(item.id)}">${esc(item.nomCommercial)} (${esc(item.dci)} ${esc(item.dosage)})</option>`)
+            .map((item) => {
+              const info = [item.dci, item.numeroLot ? `Lot ${item.numeroLot}` : ''].filter(Boolean).join(' • ');
+              return `<option value="${esc(item.id)}">${esc(formatMedTitle(item))}${info ? ` (${esc(info)})` : ''}</option>`;
+            })
             .join('');
         labPickerGroup.classList.toggle('hidden', Boolean(editId) || state.activeLabCatalog.length === 0);
       }
 
       const med = editId ? state.medications.find((m) => m.id === editId) : null;
       if (med) {
+        if (labSel) labSel.value = med.laboId || '';
         document.getElementById('med-nom').value = med.nomCommercial;
-        document.getElementById('med-dci').value = med.dci;
-        document.getElementById('med-dosage').value = med.dosage;
-        document.getElementById('med-forme').value = med.formeGalenique;
-        document.getElementById('med-cond').value = med.conditionnement;
-        document.getElementById('med-barcode').value = med.codeBarre;
-        document.getElementById('med-lot').value = med.numeroLot;
-        document.getElementById('med-expiry').value = med.datePeremption;
-        document.getElementById('med-threshold').value = med.seuilAlerteStock;
-        qtyLabel.textContent = 'Stock actuel (boîtes) *';
+        document.getElementById('med-dci').value = med.dci || '';
+        document.getElementById('med-dosage').value = med.dosage || '';
+        document.getElementById('med-forme').value = med.formeGalenique || 'Comprimé';
+        document.getElementById('med-cond').value = med.conditionnement || '';
+        document.getElementById('med-barcode').value = med.codeBarre || '';
+        document.getElementById('med-lot').value = med.numeroLot || '';
+        document.getElementById('med-expiry').value = med.datePeremption || '';
+        document.getElementById('med-threshold').value = med.seuilAlerteStock || 10;
+        qtyLabel.textContent = 'Quantité en stock (optionnelle)';
         qtyInput.min = '0';
         qtyInput.value = med.quantiteStockActuel;
       } else {
         document.getElementById('form-medication').reset();
         document.getElementById('med-supply-mode').value = 'new_or_edit';
         document.getElementById('med-id').value = '';
+        if (labSel) {
+          labSel.value = state.stockLabFilter || state.activeLabId || state.laboratories[0]?.id || '';
+        }
+        document.getElementById('med-forme').value = 'Comprimé';
         document.getElementById('med-threshold').value = '10';
-        qtyLabel.textContent = 'Stock initial reçu (boîtes) *';
+        qtyLabel.textContent = 'Quantité initiale (optionnelle)';
         qtyInput.min = '0';
-        qtyInput.value = '30';
+        qtyInput.value = '0';
       }
     }
 
@@ -524,7 +572,8 @@
   async function handleSaveMedicationForm(e) {
     e.preventDefault();
     const mode = document.getElementById('med-supply-mode').value;
-    const qty = Number(document.getElementById('med-qty').value);
+    const rawQty = document.getElementById('med-qty').value;
+    const qty = rawQty === '' ? 0 : Math.max(0, Math.floor(Number(rawQty) || 0));
     const comment = document.getElementById('med-comment').value;
 
     try {
@@ -564,40 +613,77 @@
       } else {
         const editId = document.getElementById('med-id').value;
         const isNew = !editId;
-        const saved = await window.LaboDB.saveMedication({
+        const laboId = document.getElementById('med-labo-id')?.value || '';
+        const medPayload = {
           id: editId || undefined,
+          laboId,
           nomCommercial: document.getElementById('med-nom').value,
           dci: document.getElementById('med-dci').value,
           dosage: document.getElementById('med-dosage').value,
-          formeGalenique: document.getElementById('med-forme').value,
+          formeGalenique: document.getElementById('med-forme').value || 'Comprimé',
           conditionnement: document.getElementById('med-cond').value,
           codeBarre: document.getElementById('med-barcode').value,
           numeroLot: document.getElementById('med-lot').value,
           datePeremption: document.getElementById('med-expiry').value,
           seuilAlerteStock: document.getElementById('med-threshold').value,
           quantiteStockActuel: qty
-        });
+        };
 
-        if (isNew && qty > 0) {
-          await window.LaboDB._saveWithSync(window.LABO_STORES.MOVEMENTS, {
-            id: window.LaboDB.generateId('mov'),
-            typeMouvement: 'ENTREE_LABO',
-            dateHeure: new Date().toISOString(),
-            medicamentId: saved.id,
-            medicamentNomSnapshot: `${saved.nomCommercial} (${saved.dci} ${saved.dosage})`,
-            medicamentDciSnapshot: saved.dci,
-            medicamentDosageSnapshot: saved.dosage,
-            numeroLot: saved.numeroLot,
-            quantite: qty,
-            praticienId: null,
-            praticienNomSnapshot: null,
-            praticienProfessionSnapshot: null,
-            praticienSpecialiteSnapshot: null,
-            praticienLieuExerciceSnapshot: null,
-            commentaire: comment || 'Création référence & dotation initiale'
+        if (isNew && laboId) {
+          // Ajoute au catalogue du laboratoire tout en synchronisant le stock (et dotation initiale si qty > 0)
+          await window.LaboDB.saveLabCatalogItem({
+            ...medPayload,
+            id: undefined,
+            laboId,
+            quantite: qty
           });
+        } else {
+          const prevMed = editId ? state.medications.find((m) => m.id === editId) : null;
+          const saved = await window.LaboDB.saveMedication({
+            ...(prevMed || {}),
+            ...medPayload
+          });
+          if (saved.refId && saved.laboId) {
+            await window.LaboDB.saveLabCatalogItem(
+              {
+                id: saved.refId,
+                laboId: saved.laboId,
+                nomCommercial: saved.nomCommercial,
+                dci: saved.dci,
+                dosage: saved.dosage,
+                formeGalenique: saved.formeGalenique,
+                conditionnement: saved.conditionnement,
+                datePeremption: saved.datePeremption,
+                numeroLot: saved.numeroLot,
+                codeBarre: saved.codeBarre,
+                quantite: saved.quantiteStockActuel,
+                seuilAlerteStock: saved.seuilAlerteStock
+              },
+              { syncToStock: false }
+            );
+          }
+
+          if (isNew && qty > 0) {
+            await window.LaboDB._saveWithSync(window.LABO_STORES.MOVEMENTS, {
+              id: window.LaboDB.generateId('mov'),
+              typeMouvement: 'ENTREE_LABO',
+              dateHeure: new Date().toISOString(),
+              medicamentId: saved.id,
+              medicamentNomSnapshot: window.LaboDB.buildMedicationSnapshotName(saved),
+              medicamentDciSnapshot: saved.dci,
+              medicamentDosageSnapshot: saved.dosage,
+              numeroLot: saved.numeroLot,
+              quantite: qty,
+              praticienId: null,
+              praticienNomSnapshot: null,
+              praticienProfessionSnapshot: null,
+              praticienSpecialiteSnapshot: null,
+              praticienLieuExerciceSnapshot: null,
+              commentaire: comment || 'Création médicament & dotation initiale'
+            });
+          }
         }
-        showToast(isNew ? 'Nouveau médicament ajouté au stock.' : 'Fiche médicament mise à jour.', 'success');
+        showToast(isNew ? 'Nouveau médicament ajouté.' : 'Fiche médicament mise à jour.', 'success');
       }
 
       closeModal('modal-medication');
@@ -881,8 +967,8 @@
         return `
         <button type="button" class="suggestion-item" data-add-cart="${esc(m.id)}" ${disabled ? 'disabled' : ''}>
           <div>
-            <strong>${esc(m.nomCommercial)} (${esc(m.dosage)})</strong>
-            <div class="compact-item-sub">${esc(m.dci)} • Lot ${esc(m.numeroLot)} • Dispo : ${m.quantiteStockActuel} bte(s)</div>
+            <strong>${esc(formatMedTitle(m))}</strong>
+            <div class="compact-item-sub">${esc([m.dci, m.numeroLot ? `Lot ${m.numeroLot}` : '', `Dispo : ${m.quantiteStockActuel}`].filter(Boolean).join(' • '))}</div>
           </div>
           <span class="status-pill ${disabled ? 'pill-danger' : 'pill-gold'}">${disabled ? 'Rupture' : '+ Ajouter'}</span>
         </button>`;
@@ -933,8 +1019,8 @@
         return `
         <div class="cart-row">
           <div>
-            <strong>${esc(med.nomCommercial)} (${esc(med.dosage)})</strong>
-            <div class="compact-item-sub">Lot ${esc(med.numeroLot)} • Stock disponible : <strong>${maxStock}</strong></div>
+            <strong>${esc(formatMedTitle(med))}</strong>
+            <div class="compact-item-sub">Lot ${esc(med.numeroLot || 'N/A')} • Stock disponible : <strong>${maxStock}</strong></div>
           </div>
           <div class="cart-qty-controls">
             <button type="button" class="qty-step-btn" data-cart-dec="${esc(med.id)}" aria-label="Diminuer">-</button>
@@ -1014,7 +1100,7 @@
     const prevMed = medSel.value;
     medSel.innerHTML =
       `<option value="">Tous les médicaments</option>` +
-      state.medications.map((m) => `<option value="${esc(m.id)}">${esc(m.nomCommercial)} (${esc(m.dosage)})</option>`).join('');
+      state.medications.map((m) => `<option value="${esc(m.id)}">${esc(formatMedTitle(m))}</option>`).join('');
     medSel.value = prevMed;
 
     const pracSel = document.getElementById('report-filter-practitioner');
@@ -1207,7 +1293,7 @@
 
       reader.onload = (e) => {
         try {
-          const wb = XLSX.read(new Uint8Array(e.target.result), { type: 'array' });
+          const wb = XLSX.read(new Uint8Array(e.target.result), { type: 'array', cellDates: false });
           const firstSheet = wb.Sheets[wb.SheetNames[0]];
           const rows = XLSX.utils.sheet_to_json(firstSheet, { defval: '' });
           resolve(rows);
@@ -1219,15 +1305,251 @@
     });
   }
 
+  function normalizeColHeader(str) {
+    return String(str || '')
+      .trim()
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+  }
+
+  function findMatchedCol(row, candidates) {
+    const entries = Object.keys(row).map((k) => ({ key: k, norm: normalizeColHeader(k) }));
+    for (const rawCand of candidates) {
+      const cand = normalizeColHeader(rawCand);
+      const exact = entries.find((e) => e.norm === cand && String(row[e.key] ?? '').trim() !== '');
+      if (exact) return { key: exact.key, norm: exact.norm, rawValue: row[exact.key] };
+    }
+    for (const rawCand of candidates) {
+      const cand = normalizeColHeader(rawCand);
+      const partial = entries.find((e) => e.norm.includes(cand) && String(row[e.key] ?? '').trim() !== '');
+      if (partial) return { key: partial.key, norm: partial.norm, rawValue: row[partial.key] };
+    }
+    return null;
+  }
+
   function pickCol(row, candidates) {
-    const keys = Object.keys(row);
-    for (const c of candidates) {
-      const matchKey = keys.find((k) => k.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').includes(c));
-      if (matchKey && String(row[matchKey]).trim() !== '') {
-        return String(row[matchKey]).trim();
+    const hit = findMatchedCol(row, candidates);
+    return hit ? String(hit.rawValue).trim() : '';
+  }
+
+  function normalizeExcelDate(rawVal) {
+    if (rawVal === null || rawVal === undefined || rawVal === '') return '';
+
+    const pad2 = (n) => String(n).padStart(2, '0');
+    const buildIso = (y, m, d) => {
+      if (!y || m < 1 || m > 12 || d < 1 || d > 31) return '';
+      return `${y}-${pad2(m)}-${pad2(d)}`;
+    };
+
+    if (typeof rawVal === 'number' && typeof XLSX !== 'undefined' && XLSX.SSF && XLSX.SSF.parse_date_code) {
+      const parsed = XLSX.SSF.parse_date_code(rawVal);
+      if (parsed && parsed.y && parsed.m && parsed.d) {
+        return buildIso(parsed.y, parsed.m, parsed.d);
       }
     }
+
+    const s = String(rawVal).trim();
+    if (!s) return '';
+
+    if (/^\d{5}$/.test(s) && Number(s) > 25000 && Number(s) < 85000 && typeof XLSX !== 'undefined' && XLSX.SSF?.parse_date_code) {
+      const parsed = XLSX.SSF.parse_date_code(Number(s));
+      if (parsed && parsed.y && parsed.m && parsed.d) {
+        return buildIso(parsed.y, parsed.m, parsed.d);
+      }
+    }
+
+    let m = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
+    if (m) return buildIso(Number(m[1]), Number(m[2]), Number(m[3]));
+
+    m = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})$/);
+    if (m) {
+      let y = Number(m[3]);
+      if (y < 100) y += 2000;
+      return buildIso(y, Number(m[2]), Number(m[1]));
+    }
+
+    m = s.match(/^(\d{1,2})[-/.](\d{4})$/);
+    if (m) {
+      const month = Number(m[1]);
+      const year = Number(m[2]);
+      if (month >= 1 && month <= 12) {
+        const lastDay = new Date(year, month, 0).getDate();
+        return buildIso(year, month, lastDay);
+      }
+    }
+
+    m = s.match(/^(\d{4})[-/.](\d{1,2})$/);
+    if (m) {
+      const year = Number(m[1]);
+      const month = Number(m[2]);
+      if (month >= 1 && month <= 12) {
+        const lastDay = new Date(year, month, 0).getDate();
+        return buildIso(year, month, lastDay);
+      }
+    }
+
     return '';
+  }
+
+  function formatConditionnementFromCol(hit) {
+    if (!hit) return '';
+    const val = String(hit.rawValue ?? '').trim();
+    if (!val) return '';
+    if (/^\d+$/.test(val)) {
+      if (hit.norm.includes('flacon') && !hit.norm.includes('boite')) return `Flacon de ${val}`;
+      return `Boîte de ${val}`;
+    }
+    return val;
+  }
+
+  function normalizeOptionalQty(rawVal) {
+    if (rawVal === null || rawVal === undefined) return null;
+    const s = String(rawVal).trim().replace(',', '.');
+    if (!s) return null;
+    const n = Number(s);
+    if (!Number.isFinite(n) || n < 0) return null;
+    return Math.floor(n);
+  }
+
+  function downloadLabExcelTemplate() {
+    if (typeof XLSX === 'undefined') {
+      showToast('SheetJS indisponible hors-ligne.', 'error');
+      return;
+    }
+    const headers = [
+      'Nom du médicament',
+      'DCI',
+      'Forme galénique',
+      'Boîte / Flacon (Conditionnement)',
+      'Date de péremption',
+      'Numéro du lot',
+      'Code QR / Code-barres',
+      'Quantité'
+    ];
+    const ws = XLSX.utils.aoa_to_sheet([headers]);
+    ws['!cols'] = headers.map((h) => ({ wch: Math.max(18, h.length + 3) }));
+
+    const guideRows = [
+      ['Colonne', 'Obligatoire ?', 'Format attendu / Exemples'],
+      ['Nom du médicament', 'Oui', 'Ex : Nom commercial du produit (avec dosage si souhaité)'],
+      ['DCI', 'Recommandé', 'Dénomination Commune Internationale'],
+      ['Forme galénique', 'Recommandé', 'Comprimé, Gélule, Sirop, Flacon, Injectable, Sachet…'],
+      ['Boîte / Flacon (Conditionnement)', 'Recommandé', 'Ex : Boîte de 30, Flacon de 150 ml (ou un nombre ex : 30)'],
+      ['Date de péremption', 'Recommandé', 'Format AAAA-MM-JJ, JJ/MM/AAAA, MM/AAAA ou date Excel'],
+      ['Numéro du lot', 'Recommandé', 'Ex : LOT26A04'],
+      ['Code QR / Code-barres', 'Optionnel', 'EAN-13, GTIN, DataMatrix GS1 ou chaîne QR Code'],
+      ['Quantité', 'Optionnelle', 'Nombre entier (laisser vide si non connue)']
+    ];
+    const wsGuide = XLSX.utils.aoa_to_sheet(guideRows);
+    wsGuide['!cols'] = [{ wch: 32 }, { wch: 15 }, { wch: 62 }];
+
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Medicaments');
+    XLSX.utils.book_append_sheet(wb, wsGuide, 'Guide_Colonnes');
+    XLSX.writeFile(wb, 'Modele_Medicaments_Laboratoire.xlsx');
+  }
+
+  async function importExcelForLaboratory(file, targetLabId, { replace = false } = {}) {
+    let labId = targetLabId;
+    if (!labId) {
+      if (state.laboratories.length > 0) {
+        labId = state.activeLabId || state.laboratories[0].id;
+      } else {
+        const defaultLabName =
+          (state.activeLicense && state.activeLicense.laboratoireNom) ||
+          (state.profile && state.profile.laboratoireNom) ||
+          'Mon Laboratoire';
+        const createdLab = await window.LaboDB.saveLaboratory({ nom: defaultLabName });
+        await window.LaboDB.setActiveLaboratoryId(createdLab.id);
+        labId = createdLab.id;
+        state.settingsLabId = labId;
+      }
+    }
+
+    const rawRows = await parseSpreadsheetOrJsonFile(file);
+    const mapped = rawRows
+      .map((r) => {
+        const condHit = findMatchedCol(r, [
+          'boite de combien',
+          'flacon de combien',
+          'boite / flacon',
+          'boite ou flacon',
+          'conditionnement',
+          'presentation',
+          'colisage',
+          'contenance',
+          'boite',
+          'flacon'
+        ]);
+        const expHit = findMatchedCol(r, [
+          'date de peremption',
+          'date peremption',
+          'peremption',
+          'date d expiration',
+          'date expiration',
+          'expiration',
+          'date exp',
+          'dlc',
+          'validite',
+          'expiry',
+          'exp'
+        ]);
+        const qtyHit = findMatchedCol(r, ['quantite', 'qte', 'stock initial', 'stock', 'nb boites', 'nombre']);
+
+        return {
+          nomCommercial: pickCol(r, [
+            'nom du medicament',
+            'nom medicament',
+            'nom commercial',
+            'medicament',
+            'specialite',
+            'produit',
+            'designation',
+            'drug name',
+            'nom'
+          ]),
+          dci: pickCol(r, ['dci', 'principe actif', 'substance active', 'molecule', 'inn']),
+          dosage: pickCol(r, ['dosage', 'dose', 'concentration']),
+          formeGalenique: pickCol(r, ['forme galenique', 'galenique', 'forme']) || 'Comprimé',
+          conditionnement: formatConditionnementFromCol(condHit),
+          datePeremption: normalizeExcelDate(expHit ? expHit.rawValue : ''),
+          numeroLot: pickCol(r, ['numero du lot', 'numero de lot', 'num lot', 'no lot', 'n lot', 'lot', 'batch']),
+          codeBarre: pickCol(r, [
+            'code qr / code-barres',
+            'code qr ou code a barre',
+            'code qr',
+            'qrcode',
+            'code a barres',
+            'code a barre',
+            'code-barres',
+            'code barre',
+            'barcode',
+            'gtin',
+            'ean',
+            'cip',
+            'qr',
+            'code'
+          ]),
+          quantite: normalizeOptionalQty(qtyHit ? qtyHit.rawValue : null),
+          seuilAlerteStock: Number(pickCol(r, ['seuil', 'alerte'])) || 10
+        };
+      })
+      .filter((item) => item.nomCommercial);
+
+    if (mapped.length === 0) {
+      throw new Error('Aucune ligne valide trouvée (vérifiez la colonne « Nom du médicament »).');
+    }
+
+    const res = await window.LaboDB.importLabCatalogItems(labId, mapped, { replace });
+    await refreshAllData();
+    const lab = state.laboratories.find((l) => l.id === labId);
+    showToast(
+      `${lab ? lab.nom + ' : ' : ''}${res.imported} ajouté(s), ${res.updated} mis à jour dans le catalogue et le stock.`,
+      'success'
+    );
   }
 
   function renderSettingsLabsTab() {
@@ -1258,21 +1580,31 @@
     }
 
     listEl.innerHTML = state.labCatalog
-      .map(
-        (item) => `
+      .map((item) => {
+        const metaLine = [
+          item.dci || '',
+          item.formeGalenique || '',
+          item.conditionnement || '',
+          item.numeroLot ? `Lot ${item.numeroLot}` : '',
+          item.datePeremption ? `Exp ${formatDateFR(item.datePeremption)}` : '',
+          item.codeBarre ? `QR/Code : ${item.codeBarre}` : '',
+          item.quantite !== null && item.quantite !== undefined ? `Qté : ${item.quantite}` : ''
+        ]
+          .filter(Boolean)
+          .join(' • ');
+
+        return `
       <div class="compact-item">
         <div class="compact-item-main">
-          <div class="compact-item-title">${esc(item.nomCommercial)} (${esc(item.dosage || '—')})</div>
-          <div class="compact-item-sub">${esc(item.dci || 'DCI -')} • ${esc(item.formeGalenique)} • ${esc(item.conditionnement)}${
-          item.codeBarre ? ` • EAN : ${esc(item.codeBarre)}` : ''
-        }</div>
+          <div class="compact-item-title">${esc(formatMedTitle(item))}</div>
+          ${metaLine ? `<div class="compact-item-sub">${esc(metaLine)}</div>` : ''}
         </div>
         <div class="card-actions-row">
           <button type="button" class="btn btn-gold btn-xs" data-labmed-to-stock="${esc(item.id)}">+ Stock</button>
           <button type="button" class="btn btn-danger-outline btn-xs" data-labmed-del="${esc(item.id)}">&times;</button>
         </div>
-      </div>`
-      )
+      </div>`;
+      })
       .join('');
   }
 
@@ -1437,11 +1769,7 @@
       window.LaboScanner.open((parsed) => openQuickScanChoiceModal(parsed), 'Scanner Entrée / Sortie');
     });
     document.getElementById('qa-new-practitioner').addEventListener('click', () => openPractitionerModal('', false));
-    document.getElementById('btn-load-demo-banner').addEventListener('click', async () => {
-      await window.LaboDB.seedDemoData();
-      await refreshAllData();
-      showToast('Jeu de données de démonstration chargé avec succès !', 'success');
-    });
+    document.getElementById('btn-banner-meds-labs').addEventListener('click', () => openProfileModal('labs'));
 
     // Sync pill & Profil
     document.getElementById('btn-sync-status').addEventListener('click', async () => {
@@ -1461,7 +1789,23 @@
     });
 
     // Stock
+    document.getElementById('btn-stock-add-med').addEventListener('click', () => openMedicationModal('new_or_edit'));
     document.getElementById('btn-add-supply').addEventListener('click', () => openMedicationModal('add_existing'));
+    document.getElementById('btn-stock-dl-template').addEventListener('click', downloadLabExcelTemplate);
+    document.getElementById('input-stock-import-excel').addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      e.target.value = '';
+      if (!file) return;
+      try {
+        await importExcelForLaboratory(file, state.stockLabFilter || state.activeLabId, { replace: false });
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+    document.getElementById('stock-lab-filter').addEventListener('change', (e) => {
+      state.stockLabFilter = e.target.value;
+      renderStock();
+    });
     document.getElementById('stock-search-input').addEventListener('input', (e) => {
       state.stockSearch = e.target.value;
       renderStock();
@@ -1491,14 +1835,29 @@
     document.getElementById('med-lab-catalog-select').addEventListener('change', (e) => {
       const ref = state.activeLabCatalog.find((x) => x.id === e.target.value);
       if (!ref) return;
+      if (ref.laboId) document.getElementById('med-labo-id').value = ref.laboId;
       document.getElementById('med-nom').value = ref.nomCommercial;
-      document.getElementById('med-dci').value = ref.dci;
-      document.getElementById('med-dosage').value = ref.dosage;
+      document.getElementById('med-dci').value = ref.dci || '';
+      document.getElementById('med-dosage').value = ref.dosage || '';
       if (ref.formeGalenique) document.getElementById('med-forme').value = ref.formeGalenique;
-      document.getElementById('med-cond').value = ref.conditionnement;
-      document.getElementById('med-barcode').value = ref.codeBarre;
+      document.getElementById('med-cond').value = ref.conditionnement || '';
+      document.getElementById('med-barcode').value = ref.codeBarre || '';
+      document.getElementById('med-lot').value = ref.numeroLot || '';
+      document.getElementById('med-expiry').value = ref.datePeremption || '';
       document.getElementById('med-threshold').value = ref.seuilAlerteStock || 10;
+      if (ref.quantite !== null && ref.quantite !== undefined) {
+        document.getElementById('med-qty').value = ref.quantite;
+      }
       document.getElementById('med-lot').focus();
+    });
+    document.getElementById('btn-delete-med-modal').addEventListener('click', async () => {
+      const medId = document.getElementById('med-id').value;
+      if (!medId) return;
+      if (!window.confirm('Supprimer ce médicament du stock ?')) return;
+      await window.LaboDB.deleteMedication(medId);
+      closeModal('modal-medication');
+      await refreshAllData();
+      showToast('Médicament supprimé du stock.', 'info');
     });
     document.getElementById('form-medication').addEventListener('submit', handleSaveMedicationForm);
 
@@ -1826,14 +2185,7 @@
       document.getElementById('lic-error-msg').classList.add('hidden');
     });
 
-    // Démo & Reset
-    document.getElementById('btn-demo-load-modal').addEventListener('click', async () => {
-      await window.LaboDB.seedDemoData();
-      await refreshAllData();
-      closeModal('modal-profile');
-      showToast('Jeu de données de démonstration chargé !', 'success');
-    });
-
+    // Réinitialisation base locale
     document.getElementById('btn-demo-clear-all').addEventListener('click', async () => {
       if (!window.confirm('Confirmer la suppression de toutes les données locales ?')) return;
       await window.LaboDB.clearAllData();
@@ -1880,23 +2232,36 @@
       showToast('Laboratoire supprimé.', 'info');
     });
 
+    document.getElementById('btn-scan-labmed-form').addEventListener('click', () => {
+      window.LaboScanner.open((parsed) => {
+        document.getElementById('labmed-barcode').value = parsed.barcode;
+        if (parsed.lot) document.getElementById('labmed-lot').value = parsed.lot;
+        if (parsed.expiry) document.getElementById('labmed-expiry').value = parsed.expiry;
+        showToast(`Code scanné : ${parsed.barcode}`, 'success');
+      }, 'Scanner le médicament du laboratoire');
+    });
+
     document.getElementById('form-add-lab-med').addEventListener('submit', async (e) => {
       e.preventDefault();
       try {
         if (!state.settingsLabId) throw new Error('Créez ou sélectionnez d’abord un laboratoire.');
+        const rawQty = document.getElementById('labmed-qty').value;
         await window.LaboDB.saveLabCatalogItem({
           laboId: state.settingsLabId,
           nomCommercial: document.getElementById('labmed-nom').value,
           dci: document.getElementById('labmed-dci').value,
           dosage: document.getElementById('labmed-dosage').value,
-          formeGalenique: document.getElementById('labmed-forme').value,
+          formeGalenique: document.getElementById('labmed-forme').value || 'Comprimé',
           conditionnement: document.getElementById('labmed-cond').value,
-          codeBarre: document.getElementById('labmed-barcode').value
+          datePeremption: document.getElementById('labmed-expiry').value,
+          numeroLot: document.getElementById('labmed-lot').value,
+          codeBarre: document.getElementById('labmed-barcode').value,
+          quantite: normalizeOptionalQty(rawQty)
         });
         e.target.reset();
         document.getElementById('labmed-forme').value = 'Comprimé';
         await refreshAllData();
-        showToast('Médicament ajouté à la base du laboratoire.', 'success');
+        showToast('Médicament ajouté au laboratoire et synchronisé avec le stock.', 'success');
       } catch (err) {
         showToast(err.message, 'error');
       }
@@ -1910,13 +2275,19 @@
         if (!item) return;
         closeModal('modal-profile');
         openMedicationModal('new_or_edit', '');
+        if (item.laboId) document.getElementById('med-labo-id').value = item.laboId;
         document.getElementById('med-nom').value = item.nomCommercial;
-        document.getElementById('med-dci').value = item.dci;
-        document.getElementById('med-dosage').value = item.dosage;
+        document.getElementById('med-dci').value = item.dci || '';
+        document.getElementById('med-dosage').value = item.dosage || '';
         if (item.formeGalenique) document.getElementById('med-forme').value = item.formeGalenique;
-        document.getElementById('med-cond').value = item.conditionnement;
-        document.getElementById('med-barcode').value = item.codeBarre;
+        document.getElementById('med-cond').value = item.conditionnement || '';
+        document.getElementById('med-barcode').value = item.codeBarre || '';
+        document.getElementById('med-lot').value = item.numeroLot || '';
+        document.getElementById('med-expiry').value = item.datePeremption || '';
         document.getElementById('med-threshold').value = item.seuilAlerteStock || 10;
+        if (item.quantite !== null && item.quantite !== undefined) {
+          document.getElementById('med-qty').value = item.quantite;
+        }
         document.getElementById('med-lot').focus();
       } else if (delBtn) {
         await window.LaboDB.deleteLabCatalogItem(delBtn.dataset.labmedDel);
@@ -1925,19 +2296,7 @@
       }
     });
 
-    document.getElementById('btn-dl-lab-template').addEventListener('click', () => {
-      if (typeof XLSX === 'undefined') {
-        showToast('SheetJS indisponible hors-ligne.', 'error');
-        return;
-      }
-      const ws = XLSX.utils.aoa_to_sheet([
-        ['Nom Commercial', 'DCI', 'Dosage', 'Forme Galénique', 'Conditionnement', 'Code-barres', 'Seuil Alerte'],
-        ['EXEMPLE-MED 500 mg', 'Paracétamol', '500 mg', 'Comprimé', 'Boîte de 16', '3400930009999', 10]
-      ]);
-      const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, 'Catalogue_Labo');
-      XLSX.writeFile(wb, 'Modele_Base_Medicaments_Labo.xlsx');
-    });
+    document.getElementById('btn-dl-lab-template').addEventListener('click', downloadLabExcelTemplate);
 
     document.getElementById('btn-export-lab-meds').addEventListener('click', () => {
       if (typeof XLSX === 'undefined') {
@@ -1946,17 +2305,19 @@
       }
       const lab = state.laboratories.find((l) => l.id === state.settingsLabId);
       const rows = state.labCatalog.map((m) => ({
-        'Nom Commercial': m.nomCommercial,
+        'Nom du médicament': m.nomCommercial,
         DCI: m.dci,
         Dosage: m.dosage,
-        'Forme Galénique': m.formeGalenique,
-        Conditionnement: m.conditionnement,
-        'Code-barres': m.codeBarre,
-        'Seuil Alerte': m.seuilAlerteStock
+        'Forme galénique': m.formeGalenique,
+        'Boîte / Flacon (Conditionnement)': m.conditionnement,
+        'Date de péremption': m.datePeremption,
+        'Numéro du lot': m.numeroLot,
+        'Code QR / Code-barres': m.codeBarre,
+        Quantité: m.quantite ?? ''
       }));
       const ws = XLSX.utils.json_to_sheet(rows);
       const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, 'Catalogue');
+      XLSX.utils.book_append_sheet(wb, ws, 'Medicaments');
       XLSX.writeFile(wb, `Base_Medicaments_${(lab?.nom || 'Labo').replace(/\W+/g, '_')}.xlsx`);
     });
 
@@ -1966,19 +2327,8 @@
       if (!file) return;
       try {
         if (!state.settingsLabId) throw new Error('Sélectionnez ou créez d’abord un laboratoire.');
-        const rawRows = await parseSpreadsheetOrJsonFile(file);
-        const mapped = rawRows.map((r) => ({
-          nomCommercial: pickCol(r, ['nom commercial', 'nom', 'medicament', 'produit', 'specialite']),
-          dci: pickCol(r, ['dci', 'molecule', 'substance']),
-          dosage: pickCol(r, ['dosage', 'dose']),
-          formeGalenique: pickCol(r, ['forme', 'galenique']) || 'Comprimé',
-          conditionnement: pickCol(r, ['conditionnement', 'boite', 'flacon', 'presentation']) || 'Boîte',
-          codeBarre: pickCol(r, ['code', 'ean', 'gtin', 'cip', 'barcode']),
-          seuilAlerteStock: Number(pickCol(r, ['seuil', 'alerte'])) || 10
-        }));
-        const res = await window.LaboDB.importLabCatalogItems(state.settingsLabId, mapped);
-        await refreshAllData();
-        showToast(`Base labo importée : ${res.imported} ajouté(s), ${res.updated} mis à jour.`, 'success');
+        const replace = Boolean(document.getElementById('chk-replace-lab-meds')?.checked);
+        await importExcelForLaboratory(file, state.settingsLabId, { replace });
       } catch (err) {
         showToast(err.message, 'error');
       }
@@ -2235,6 +2585,14 @@
   async function unlockAndStartApp() {
     document.getElementById('license-gate').classList.add('hidden');
     document.getElementById('app-shell').classList.remove('hidden');
+
+    // S'assurer que le laboratoire de la licence existe (sans aucune base médicamenteuse préremplie)
+    const labs = await window.LaboDB.getLaboratories();
+    const licLabName = state.activeLicense?.laboratoireNom;
+    if (labs.length === 0 && licLabName) {
+      const createdLab = await window.LaboDB.saveLaboratory({ nom: licLabName });
+      await window.LaboDB.setActiveLaboratoryId(createdLab.id);
+    }
 
     await refreshAllData();
     updateSyncPill(await window.LaboDB.getSyncStatus());
