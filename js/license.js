@@ -248,10 +248,42 @@
     }
   }
 
+  function slugifyLab(labName) {
+    const clean = normalizeText(labName)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 28);
+    return clean || 'labo';
+  }
+
+  /**
+   * Calcule une identité cryptographique cloisonnée pour le couple (Laboratoire, Délégué)
+   * et un identifiant unique pour le Laboratoire afin d'empêcher tout mélange de bases locales ou Cloud.
+   */
+  async function getTenantIdentity(labName, delegateName) {
+    const cleanLab = normalizeText(labName);
+    const cleanDel = normalizeText(delegateName);
+    const labDigest = await sha256Hex(`LAB_SCOPE|${cleanLab}`);
+    const tenantDigest = await sha256Hex(`TENANT_SCOPE|${cleanLab}|${cleanDel}`);
+    const labHash = labDigest.slice(0, 12).toLowerCase();
+    const tenantId = tenantDigest.slice(0, 16).toLowerCase();
+    const labSlug = `${slugifyLab(labName)}-${labHash.slice(0, 6)}`;
+    return {
+      tenantId,
+      labHash,
+      labSlug,
+      normalizedLab: cleanLab,
+      normalizedDelegate: cleanDel
+    };
+  }
+
   global.LaboLicense = {
     computeLicenseKey,
     verifyLicense,
     isValidFormat,
+    normalizeText,
+    getTenantIdentity,
     getSavedLicense,
     saveLicense,
     clearLicense

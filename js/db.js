@@ -7,7 +7,8 @@
  *  4. mouvements_stock
  */
 
-const DB_NAME = 'LaboPocketProDB';
+const DB_NAME_PREFIX = 'LaboPocketProDB__';
+const LEGACY_DB_NAME = 'LaboPocketProDB';
 const DB_VERSION = 2;
 
 const STORES = {
@@ -36,24 +37,22 @@ const DEFAULT_PROFILE = {
 class LaboDB {
   constructor() {
     this.db = null;
+    this.dbName = LEGACY_DB_NAME;
+    this.tenantId = '';
+    this.activeLicense = null;
     this.fbApp = null;
     this.fbAuth = null;
     this.fbFirestore = null;
     this.currentUser = null;
-    this.laboratoireId = localStorage.getItem('lp_lab_id') || 'labo-default';
+    this.laboratoireId = '';
     this.syncListeners = [];
     this.isSyncing = false;
+    this._listenersBound = false;
   }
 
-  /**
-   * Initialise IndexedDB et tente d'initialiser Firebase si configuré.
-   */
-  async init() {
-    await this._openIndexedDB();
-    await this._ensureDefaultProfile();
-    await this._purgeLegacyDemoMedicationDB();
-    await this._initFirebaseFromMeta();
-
+  _bindNetworkListeners() {
+    if (this._listenersBound) return;
+    this._listenersBound = true;
     window.addEventListener('online', () => {
       this._notifySyncChange();
       this.flushSyncQueue();
@@ -61,6 +60,201 @@ class LaboDB {
     window.addEventListener('offline', () => {
       this._notifySyncChange();
     });
+  }
+
+  /**
+   * Initialise ou bascule la base locale isolée pour le couple (Laboratoire, Délégué) licencié.
+   * Garantit qu'aucune base d'un délégué ou d'un laboratoire ne se mélange avec un autre.
+   */
+  async initForLicense(license) {
+    if (!license || !license.laboratoireNom || !license.delegueNom) {
+      throw new Error('Identité de licence invalide pour initialiser la base isolée.');
+    }
+    if (!window.LaboLicense || typeof window.LaboLicense.getTenantIdentity !== 'function') {
+      throw new Error('Module LaboLicense requis pour le cloisonnement des données.');
+    }
+
+    const identity = await window.LaboLicense.getTenantIdentity(license.laboratoireNom, license.delegueNom);
+
+    if (this.db && this.tenantId && this.tenantId !== identity.tenantId) {
+      await this.closeSession();
+    }
+
+    this.activeLicense = license;
+    this.tenantId = identity.tenantId;
+    this.dbName = `${DB_NAME_PREFIX}${identity.tenantId}`;
+    this.laboratoireId = localStorage.getItem(`lp_lab_id_${identity.tenantId}`) || identity.labSlug;
+
+    this._bindNetworkListeners();
+    await this._openIndexedDB(this.dbName);
+    await this._migrateFromLegacyDBIfOwner(license, identity);
+    await this._ensureDefaultProfile(license);
+    await this._purgeLegacyDemoMedicationDB();
+    await this._ensureActiveLabAndStampRecords(license, identity);
+    await this._initFirebaseFromMeta();
+  }
+
+  async init() {
+    this._bindNetworkListeners();
+    const lic = window.LaboLicense ? await window.LaboLicense.getSavedLicense() : null;
+    if (lic) {
+      await this.initForLicense(lic);
+    }
+  }
+
+  async closeSession() {
+    if (this.fbAuth && this.currentUser) {
+      try {
+        await this.fbAuth.signOut();
+      } catch (e) {
+        // Ignore signOut error on session switch
+      }
+    }
+    if (this.db) {
+      this.db.close();
+      this.db = null;
+    }
+    this.tenantId = '';
+    this.dbName = LEGACY_DB_NAME;
+    this.activeLicense = null;
+    this.currentUser = null;
+    this.fbAuth = null;
+    this.fbFirestore = null;
+    this.laboratoireId = '';
+    this.isSyncing = false;
+  }
+
+  async _migrateFromLegacyDBIfOwner(license, identity) {
+    const done = await this.getById(STORES.META, 'migrated_from_legacy_v1');
+    if (done && done.value) return;
+
+    try {
+      if (typeof indexedDB.databases === 'function') {
+        const dbs = await indexedDB.databases();
+        if (!dbs.some((d) => d.name === LEGACY_DB_NAME)) {
+          await this._putLocal(STORES.META, { key: 'migrated_from_legacy_v1', value: true });
+          return;
+        }
+      } else {
+        await this._putLocal(STORES.META, { key: 'migrated_from_legacy_v1', value: true });
+        return;
+      }
+
+      const legacyDb = await new Promise((resolve) => {
+        const req = indexedDB.open(LEGACY_DB_NAME);
+        req.onupgradeneeded = (ev) => {
+          ev.target.transaction.abort();
+          resolve(null);
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+      });
+
+      if (!legacyDb) {
+        await this._putLocal(STORES.META, { key: 'migrated_from_legacy_v1', value: true });
+        return;
+      }
+
+      const readLegacy = (storeName) =>
+        new Promise((resolve) => {
+          if (!legacyDb.objectStoreNames.contains(storeName)) return resolve([]);
+          const tx = legacyDb.transaction(storeName, 'readonly');
+          const r = tx.objectStore(storeName).getAll();
+          r.onsuccess = () => resolve(r.result || []);
+          r.onerror = () => resolve([]);
+        });
+
+      const legacyProfiles = await readLegacy(STORES.PROFILE);
+      const lp = legacyProfiles[0];
+      const norm = window.LaboLicense.normalizeText;
+
+      // Ne migrer QUE si l'ancienne base appartenait exactement au même couple (Laboratoire, Délégué)
+      if (lp && norm(lp.laboratoireNom) === identity.normalizedLab && norm(lp.nomComplet) === identity.normalizedDelegate) {
+        const [labs, refs, meds, pracs, movs] = await Promise.all([
+          readLegacy(STORES.LABS),
+          readLegacy(STORES.LAB_CATALOG),
+          readLegacy(STORES.MEDICATIONS),
+          readLegacy(STORES.PRACTITIONERS),
+          readLegacy(STORES.MOVEMENTS)
+        ]);
+
+        const legacyDemoMedIds = new Set([
+          'med_cardioval', 'med_amoxipro', 'med_diabnorm', 'med_algikalm',
+          'med_gastrozen', 'med_dentasept', 'med_bronchovital'
+        ]);
+        const legacyDemoRefIds = new Set(['ref_1', 'ref_2', 'ref_3', 'ref_4', 'ref_5', 'ref_6']);
+        const legacyDemoLabIds = new Set(['lab_medipharma', 'lab_sanofi']);
+
+        await this._putLocal(STORES.PROFILE, { ...lp, tenantId: identity.tenantId });
+        for (const l of labs) {
+          if (!legacyDemoLabIds.has(l.id)) await this._putLocal(STORES.LABS, { ...l, tenantId: identity.tenantId });
+        }
+        for (const r of refs) {
+          if (!legacyDemoRefIds.has(r.id)) await this._putLocal(STORES.LAB_CATALOG, { ...r, tenantId: identity.tenantId });
+        }
+        for (const m of meds) {
+          if (!legacyDemoMedIds.has(m.id)) await this._putLocal(STORES.MEDICATIONS, { ...m, tenantId: identity.tenantId });
+        }
+        for (const p of pracs) {
+          await this._putLocal(STORES.PRACTITIONERS, { ...p, tenantId: identity.tenantId });
+        }
+        for (const mov of movs) {
+          if (!mov.id?.startsWith('mov_demo_')) {
+            await this._putLocal(STORES.MOVEMENTS, { ...mov, tenantId: identity.tenantId });
+          }
+        }
+      }
+
+      legacyDb.close();
+    } catch (e) {
+      // Ne bloque jamais l'ouverture d'une base neuve isolée
+    }
+
+    await this._putLocal(STORES.META, { key: 'migrated_from_legacy_v1', value: true });
+  }
+
+  async _ensureActiveLabAndStampRecords(license, identity) {
+    let labs = await this.getLaboratories();
+    let activeId = await this.getActiveLaboratoryId();
+
+    if (!activeId || !labs.some((l) => l.id === activeId)) {
+      const match = labs.find(
+        (l) => window.LaboLicense.normalizeText(l.nom) === identity.normalizedLab
+      );
+      if (match) {
+        activeId = match.id;
+      } else {
+        const created = await this.saveLaboratory({ nom: license.laboratoireNom });
+        activeId = created.id;
+        labs = await this.getLaboratories();
+      }
+      await this._putLocal(STORES.META, { key: 'active_lab_id', value: activeId });
+    }
+
+    const activeLab = labs.find((l) => l.id === activeId);
+    const activeLabName = activeLab ? activeLab.nom : license.laboratoireNom;
+    const labIdentity = await window.LaboLicense.getTenantIdentity(activeLabName, license.delegueNom);
+    this.laboratoireId = labIdentity.labSlug;
+    localStorage.setItem(`lp_lab_id_${this.tenantId}`, this.laboratoireId);
+
+    // Rattache d'éventuels anciens enregistrements sans laboId au laboratoire actif de cette session
+    const stamped = await this.getById(STORES.META, 'stamped_lab_scope_v1');
+    if (!stamped || !stamped.value) {
+      for (const storeName of [STORES.MEDICATIONS, STORES.PRACTITIONERS, STORES.MOVEMENTS]) {
+        const items = await this.getAll(storeName);
+        for (const item of items) {
+          if (!item.laboId || !item.tenantId) {
+            await this._putLocal(storeName, {
+              ...item,
+              laboId: item.laboId || activeId,
+              laboNom: item.laboNom || activeLabName,
+              tenantId: this.tenantId
+            });
+          }
+        }
+      }
+      await this._putLocal(STORES.META, { key: 'stamped_lab_scope_v1', value: true });
+    }
   }
 
   /**
@@ -112,9 +306,9 @@ class LaboDB {
     await this._putLocal(STORES.META, { key: 'purged_legacy_med_db_v1', value: true });
   }
 
-  _openIndexedDB() {
+  _openIndexedDB(dbName = this.dbName || LEGACY_DB_NAME) {
     return new Promise((resolve, reject) => {
-      const request = indexedDB.open(DB_NAME, DB_VERSION);
+      const request = indexedDB.open(dbName, DB_VERSION);
 
       request.onupgradeneeded = (event) => {
         const db = event.target.result;
@@ -174,10 +368,14 @@ class LaboDB {
     });
   }
 
-  async _ensureDefaultProfile() {
+  async _ensureDefaultProfile(license = this.activeLicense) {
     const profiles = await this.getAll(STORES.PROFILE);
     if (profiles.length === 0) {
-      await this._putLocal(STORES.PROFILE, { ...DEFAULT_PROFILE });
+      await this._putLocal(STORES.PROFILE, {
+        ...DEFAULT_PROFILE,
+        ...(license ? { laboratoireNom: license.laboratoireNom, nomComplet: license.delegueNom } : {}),
+        tenantId: this.tenantId
+      });
     }
   }
 
@@ -238,6 +436,7 @@ class LaboDB {
   async _saveWithSync(storeName, doc) {
     const enriched = {
       ...doc,
+      tenantId: this.tenantId,
       updatedAt: new Date().toISOString()
     };
     await this._putLocal(storeName, enriched);
@@ -247,12 +446,19 @@ class LaboDB {
   }
 
   async _enqueueSync(storeName, operation, docId, payload) {
-    if (storeName === STORES.SYNC_QUEUE || storeName === STORES.META) return;
+    if (storeName === STORES.SYNC_QUEUE || storeName === STORES.META || storeName === STORES.LOCAL_BACKUPS) return;
+    let labSlug = this.laboratoireId;
+    if (payload && payload.laboNom && window.LaboLicense?.getTenantIdentity) {
+      const idn = await window.LaboLicense.getTenantIdentity(payload.laboNom, this.activeLicense?.delegueNom || '');
+      labSlug = idn.labSlug;
+    }
     const queueItem = {
       id: `${storeName}__${docId}`,
       storeName,
       operation,
       docId,
+      labSlug,
+      tenantId: this.tenantId,
       payload,
       updatedAt: new Date().toISOString()
     };
@@ -277,11 +483,15 @@ class LaboDB {
     return this._saveWithSync(STORES.PROFILE, record);
   }
 
-  // ==================== API MÉTIER : CATALOGUE MÉDICAMENTS ====================
+  // ==================== API MÉTIER : CATALOGUE MÉDICAMENTS (CLOISONNÉ PAR LABO) ====================
 
-  async getMedications() {
+  async getMedications(laboId = null) {
+    const targetLabId = laboId !== null ? laboId : await this.getActiveLaboratoryId();
+    if (!targetLabId) return [];
     const list = await this.getAll(STORES.MEDICATIONS);
-    return list.sort((a, b) => a.nomCommercial.localeCompare(b.nomCommercial, 'fr'));
+    return list
+      .filter((m) => m.laboId === targetLabId)
+      .sort((a, b) => a.nomCommercial.localeCompare(b.nomCommercial, 'fr'));
   }
 
   buildMedicationSnapshotName(med) {
@@ -289,11 +499,11 @@ class LaboDB {
     return details ? `${med.nomCommercial} (${details})` : med.nomCommercial;
   }
 
-  async findMedicationByBarcode(code) {
+  async findMedicationByBarcode(code, laboId = null) {
     if (!code) return null;
     const clean = String(code).trim();
-    const all = await this.getMedications();
-    // Correspondance exacte ou inclusion dans un DataMatrix GS1 / QR Code
+    const all = await this.getMedications(laboId);
+    // Correspondance exacte ou inclusion dans un DataMatrix GS1 / QR Code uniquement dans le laboratoire actif
     return (
       all.find((m) => m.codeBarre && m.codeBarre.trim() === clean) ||
       all.find((m) => m.codeBarre && clean.includes(m.codeBarre.trim())) ||
@@ -303,9 +513,10 @@ class LaboDB {
   }
 
   async saveMedication(medData) {
-    const laboId = (medData.laboId || '').trim();
+    const laboId = (medData.laboId || '').trim() || (await this.getActiveLaboratoryId());
+    if (!laboId) throw new Error('Aucun laboratoire actif sélectionné.');
     let laboNom = (medData.laboNom || '').trim();
-    if (laboId && !laboNom) {
+    if (!laboNom) {
       const lab = await this.getById(STORES.LABS, laboId);
       if (lab) laboNom = lab.nom;
     }
@@ -338,9 +549,13 @@ class LaboDB {
    * Enregistre un approvisionnement laboratoire (ENTREE_LABO) ou un retour périmé (PERIME_RETOUR).
    */
   async recordStockMovement({ medicamentId, typeMouvement, quantite, numeroLot, datePeremption, commentaire }) {
+    const activeLabId = await this.getActiveLaboratoryId();
     const med = await this.getById(STORES.MEDICATIONS, medicamentId);
     if (!med) {
       throw new Error('Médicament introuvable dans le catalogue.');
+    }
+    if (activeLabId && med.laboId && med.laboId !== activeLabId) {
+      throw new Error('Action bloquée : ce médicament appartient à un autre laboratoire.');
     }
 
     const qty = Math.floor(Number(quantite));
@@ -369,6 +584,8 @@ class LaboDB {
 
     const movement = {
       id: this.generateId('mov'),
+      laboId: updatedMed.laboId,
+      laboNom: updatedMed.laboNom,
       typeMouvement,
       dateHeure: new Date().toISOString(),
       medicamentId: updatedMed.id,
@@ -390,19 +607,32 @@ class LaboDB {
     return { medication: updatedMed, movement };
   }
 
-  // ==================== API MÉTIER : ANNUAIRE PRATICIENS ====================
+  // ==================== API MÉTIER : ANNUAIRE PRATICIENS (CLOISONNÉ PAR LABO) ====================
 
-  async getPractitioners() {
+  async getPractitioners(laboId = null) {
+    const targetLabId = laboId !== null ? laboId : await this.getActiveLaboratoryId();
+    if (!targetLabId) return [];
     const list = await this.getAll(STORES.PRACTITIONERS);
-    return list.sort((a, b) => a.nomComplet.localeCompare(b.nomComplet, 'fr'));
+    return list
+      .filter((p) => p.laboId === targetLabId)
+      .sort((a, b) => a.nomComplet.localeCompare(b.nomComplet, 'fr'));
   }
 
   async savePractitioner(pracData) {
     const allowedProfessions = ['Médecin', 'Pharmacien', 'Dentiste'];
     const profession = allowedProfessions.includes(pracData.profession) ? pracData.profession : 'Médecin';
+    const laboId = (pracData.laboId || '').trim() || (await this.getActiveLaboratoryId());
+    if (!laboId) throw new Error('Aucun laboratoire actif sélectionné.');
+    let laboNom = (pracData.laboNom || '').trim();
+    if (!laboNom) {
+      const lab = await this.getById(STORES.LABS, laboId);
+      if (lab) laboNom = lab.nom;
+    }
 
     const record = {
       id: pracData.id || this.generateId('prac'),
+      laboId,
+      laboNom,
       titre: pracData.titre || 'Dr.',
       nomComplet: (pracData.nomComplet || '').trim(),
       profession,
@@ -414,21 +644,29 @@ class LaboDB {
     return this._saveWithSync(STORES.PRACTITIONERS, record);
   }
 
-  // ==================== API MÉTIER : DISTRIBUTION / REMISE ====================
+  // ==================== API MÉTIER : DISTRIBUTION / REMISE (CLOISONNÉE PAR LABO) ====================
 
-  async getMovements() {
+  async getMovements(laboId = null) {
+    const targetLabId = laboId !== null ? laboId : await this.getActiveLaboratoryId();
+    if (!targetLabId) return [];
     const list = await this.getAll(STORES.MOVEMENTS);
-    return list.sort((a, b) => new Date(b.dateHeure) - new Date(a.dateHeure));
+    return list
+      .filter((m) => m.laboId === targetLabId)
+      .sort((a, b) => new Date(b.dateHeure) - new Date(a.dateHeure));
   }
 
   /**
    * Validation atomique d'une remise multi-produits à un praticien.
-   * Vérifie que chaque quantité demandée est <= quantiteStockActuel avant de débiter.
+   * Vérifie l'appartenance au même laboratoire actif et le stock disponible avant de débiter.
    */
   async recordDistribution({ praticienId, items, commentaire }) {
+    const activeLabId = await this.getActiveLaboratoryId();
     const practitioner = await this.getById(STORES.PRACTITIONERS, praticienId);
     if (!practitioner) {
       throw new Error('Veuillez sélectionner un praticien valide.');
+    }
+    if (activeLabId && practitioner.laboId && practitioner.laboId !== activeLabId) {
+      throw new Error('Action bloquée : ce praticien appartient à un autre laboratoire.');
     }
     if (!Array.isArray(items) || items.length === 0) {
       throw new Error('Le panier de remise est vide.');
@@ -440,6 +678,9 @@ class LaboDB {
       const med = await this.getById(STORES.MEDICATIONS, item.medicamentId);
       if (!med) {
         throw new Error('Un médicament du panier est introuvable.');
+      }
+      if (activeLabId && med.laboId && med.laboId !== activeLabId) {
+        throw new Error(`Action bloquée : ${med.nomCommercial} appartient à un autre laboratoire.`);
       }
       const qty = Math.floor(Number(item.quantite));
       if (!Number.isFinite(qty) || qty <= 0) {
@@ -466,6 +707,8 @@ class LaboDB {
 
       const movement = {
         id: this.generateId('mov'),
+        laboId: med.laboId || activeLabId,
+        laboNom: med.laboNom || '',
         typeMouvement: 'REMISE_PRATICIEN',
         dateHeure: nowIso,
         medicamentId: med.id,
@@ -511,6 +754,11 @@ class LaboDB {
       if (lab) {
         const profile = await this.getProfile();
         await this.saveProfile({ ...profile, laboratoireNom: lab.nom });
+        if (window.LaboLicense?.getTenantIdentity) {
+          const idn = await window.LaboLicense.getTenantIdentity(lab.nom, profile.nomComplet);
+          this.laboratoireId = idn.labSlug;
+          if (this.tenantId) localStorage.setItem(`lp_lab_id_${this.tenantId}`, this.laboratoireId);
+        }
       }
     }
   }
@@ -520,6 +768,7 @@ class LaboDB {
     if (!cleanName) throw new Error('Le nom du laboratoire est requis.');
     const record = {
       id: id || this.generateId('lab'),
+      tenantId: this.tenantId,
       nom: cleanName,
       code: (code || '').trim(),
       notes: (notes || '').trim(),
@@ -534,9 +783,23 @@ class LaboDB {
   }
 
   async deleteLaboratory(laboId) {
-    const refs = await this.getLabCatalog(laboId);
+    const [refs, meds, pracs, movs] = await Promise.all([
+      this.getLabCatalog(laboId),
+      this.getAll(STORES.MEDICATIONS),
+      this.getAll(STORES.PRACTITIONERS),
+      this.getAll(STORES.MOVEMENTS)
+    ]);
     for (const item of refs) {
       await this._deleteLocal(STORES.LAB_CATALOG, item.id);
+    }
+    for (const med of meds) {
+      if (med.laboId === laboId) await this._deleteLocal(STORES.MEDICATIONS, med.id);
+    }
+    for (const p of pracs) {
+      if (p.laboId === laboId) await this._deleteLocal(STORES.PRACTITIONERS, p.id);
+    }
+    for (const m of movs) {
+      if (m.laboId === laboId) await this._deleteLocal(STORES.MOVEMENTS, m.id);
     }
     await this._deleteLocal(STORES.LABS, laboId);
     const activeId = await this.getActiveLaboratoryId();
@@ -627,6 +890,8 @@ class LaboDB {
     if (!match && targetQty > 0) {
       await this._saveWithSync(STORES.MOVEMENTS, {
         id: this.generateId('mov'),
+        laboId: savedMed.laboId,
+        laboNom: savedMed.laboNom,
         typeMouvement: 'ENTREE_LABO',
         dateHeure: new Date().toISOString(),
         medicamentId: savedMed.id,
@@ -702,12 +967,21 @@ class LaboDB {
     return { imported, updated };
   }
 
-  async importPractitioners(rows, { replace = false } = {}) {
+  async importPractitioners(rows, { replace = false, laboId = null } = {}) {
+    const targetLabId = laboId || (await this.getActiveLaboratoryId());
+    if (!targetLabId) throw new Error('Veuillez sélectionner ou créer un laboratoire actif avant d’importer des praticiens.');
+
     if (replace) {
-      await this._clearStore(STORES.PRACTITIONERS);
+      // Supprime UNIQUEMENT les praticiens du laboratoire actif (jamais ceux d'un autre labo)
+      const allPracs = await this.getAll(STORES.PRACTITIONERS);
+      for (const p of allPracs) {
+        if (p.laboId === targetLabId) {
+          await this._deleteLocal(STORES.PRACTITIONERS, p.id);
+        }
+      }
     }
 
-    const current = await this.getPractitioners();
+    const current = await this.getPractitioners(targetLabId);
     let imported = 0;
     let updated = 0;
 
@@ -741,6 +1015,7 @@ class LaboDB {
 
       const payload = {
         id: match ? match.id : undefined,
+        laboId: targetLabId,
         titre,
         nomComplet,
         profession,
@@ -857,10 +1132,15 @@ class LaboDB {
       this.getActiveLaboratoryId()
     ]);
 
+    const profile = profil_delegue[0] || DEFAULT_PROFILE;
+
     return JSON.stringify(
       {
         app: 'LaboPocket Pro',
-        formatVersion: 2,
+        formatVersion: 3,
+        tenantId: this.tenantId,
+        laboratoireNom: this.activeLicense?.laboratoireNom || profile.laboratoireNom || '',
+        delegueNom: this.activeLicense?.delegueNom || profile.nomComplet || '',
         exportedAt: new Date().toISOString(),
         activeLabId,
         profil_delegue,
@@ -999,6 +1279,26 @@ class LaboDB {
       throw new Error('Format de sauvegarde LaboPocket Pro non reconnu.');
     }
 
+    // Contrôle strict d'étanchéité : empêcher la restauration d'une sauvegarde d'un autre délégué ou d'un autre laboratoire
+    const norm = window.LaboLicense?.normalizeText || ((v) => String(v || '').trim().toUpperCase());
+    if (this.tenantId) {
+      if (data.tenantId && data.tenantId !== this.tenantId) {
+        throw new Error(
+          `Restauration bloquée : cette sauvegarde appartient à « ${data.delegueNom || 'Autre délégué'} — ${data.laboratoireNom || 'Autre laboratoire'} » et ne peut pas être mélangée avec votre session actuelle.`
+        );
+      }
+      if (!data.tenantId && Array.isArray(data.profil_delegue) && data.profil_delegue[0]) {
+        const bp = data.profil_delegue[0];
+        const curLab = this.activeLicense?.laboratoireNom || '';
+        const curDel = this.activeLicense?.delegueNom || '';
+        if ((curLab && norm(bp.laboratoireNom) !== norm(curLab)) || (curDel && norm(bp.nomComplet) !== norm(curDel))) {
+          throw new Error(
+            `Restauration bloquée : sauvegarde destinée à « ${bp.nomComplet || '?'} — ${bp.laboratoireNom || '?'} ».`
+          );
+        }
+      }
+    }
+
     if (!merge) {
       await Promise.all([
         this._clearStore(STORES.MEDICATIONS),
@@ -1010,23 +1310,33 @@ class LaboDB {
       ]);
     }
 
+    const fallbackLabId = data.activeLabId || (await this.getActiveLaboratoryId());
+
     if (Array.isArray(data.profil_delegue) && data.profil_delegue.length > 0 && !merge) {
-      await this._putLocal(STORES.PROFILE, data.profil_delegue[0]);
+      await this._putLocal(STORES.PROFILE, { ...data.profil_delegue[0], tenantId: this.tenantId });
     }
     if (Array.isArray(data.laboratoires)) {
-      for (const lab of data.laboratoires) await this._putLocal(STORES.LABS, lab);
+      for (const lab of data.laboratoires) await this._putLocal(STORES.LABS, { ...lab, tenantId: this.tenantId });
     }
     if (Array.isArray(data.referentiel_medicaments)) {
-      for (const ref of data.referentiel_medicaments) await this._putLocal(STORES.LAB_CATALOG, ref);
+      for (const ref of data.referentiel_medicaments) {
+        await this._putLocal(STORES.LAB_CATALOG, { ...ref, laboId: ref.laboId || fallbackLabId, tenantId: this.tenantId });
+      }
     }
     if (Array.isArray(data.catalogue_medicaments)) {
-      for (const med of data.catalogue_medicaments) await this._putLocal(STORES.MEDICATIONS, med);
+      for (const med of data.catalogue_medicaments) {
+        await this._putLocal(STORES.MEDICATIONS, { ...med, laboId: med.laboId || fallbackLabId, tenantId: this.tenantId });
+      }
     }
     if (Array.isArray(data.annuaire_praticiens)) {
-      for (const p of data.annuaire_praticiens) await this._putLocal(STORES.PRACTITIONERS, p);
+      for (const p of data.annuaire_praticiens) {
+        await this._putLocal(STORES.PRACTITIONERS, { ...p, laboId: p.laboId || fallbackLabId, tenantId: this.tenantId });
+      }
     }
     if (Array.isArray(data.mouvements_stock)) {
-      for (const mov of data.mouvements_stock) await this._putLocal(STORES.MOVEMENTS, mov);
+      for (const mov of data.mouvements_stock) {
+        await this._putLocal(STORES.MOVEMENTS, { ...mov, laboId: mov.laboId || fallbackLabId, tenantId: this.tenantId });
+      }
     }
     if (data.activeLabId) {
       await this._putLocal(STORES.META, { key: 'active_lab_id', value: data.activeLabId });
@@ -1125,14 +1435,18 @@ class LaboDB {
       throw new Error('Configuration Firebase invalide (apiKey et projectId requis).');
     }
 
-    this.laboratoireId = (laboratoireId || 'labo-default').trim() || 'labo-default';
-    localStorage.setItem('lp_lab_id', this.laboratoireId);
+    const defaultSlug = this.laboratoireId || 'labo-isolated';
+    this.laboratoireId = (laboratoireId || '').trim() || defaultSlug;
+    if (this.tenantId) {
+      localStorage.setItem(`lp_lab_id_${this.tenantId}`, this.laboratoireId);
+    }
 
     if (persist) {
       await this._putLocal(STORES.META, {
         key: 'firebase_config',
         value: configObj,
-        laboratoireId: this.laboratoireId
+        laboratoireId: this.laboratoireId,
+        tenantId: this.tenantId
       });
     }
 
@@ -1152,9 +1466,17 @@ class LaboDB {
       // Ignore si déjà activée ou non supportée dans un onglet multiple
     }
 
-    this.fbAuth.onAuthStateChanged((user) => {
+    this.fbAuth.onAuthStateChanged(async (user) => {
+      if (user && this.db) {
+        const bound = await this.getById(STORES.META, 'bound_firebase_uid');
+        if (bound && bound.value && bound.value !== user.uid) {
+          this.currentUser = null;
+          await this._notifySyncChange();
+          return;
+        }
+      }
       this.currentUser = user;
-      this._notifySyncChange();
+      await this._notifySyncChange();
       if (user && navigator.onLine) {
         this.flushSyncQueue();
       }
@@ -1163,9 +1485,26 @@ class LaboDB {
     await this._notifySyncChange();
   }
 
+  async _assertAndBindFirebaseUid(user) {
+    if (!user || !this.db) return;
+    const bound = await this.getById(STORES.META, 'bound_firebase_uid');
+    if (bound && bound.value && bound.value !== user.uid) {
+      await this.fbAuth.signOut();
+      this.currentUser = null;
+      await this._notifySyncChange();
+      throw new Error(
+        'Compte Firebase refusé : cette base locale est déjà liée à un autre compte délégué. Utilisez « Changer de licence » pour ouvrir la session d’un autre délégué.'
+      );
+    }
+    if (!bound || !bound.value) {
+      await this._putLocal(STORES.META, { key: 'bound_firebase_uid', value: user.uid });
+    }
+  }
+
   async signInFirebase(email, password) {
     if (!this.fbAuth) throw new Error('Veuillez d’abord enregistrer la configuration Firebase.');
     const cred = await this.fbAuth.signInWithEmailAndPassword(email.trim(), password);
+    await this._assertAndBindFirebaseUid(cred.user);
     this.currentUser = cred.user;
     await this._notifySyncChange();
     await this.flushSyncQueue();
@@ -1175,6 +1514,7 @@ class LaboDB {
   async registerFirebase(email, password) {
     if (!this.fbAuth) throw new Error('Veuillez d’abord enregistrer la configuration Firebase.');
     const cred = await this.fbAuth.createUserWithEmailAndPassword(email.trim(), password);
+    await this._assertAndBindFirebaseUid(cred.user);
     this.currentUser = cred.user;
     // Enfile toute la base locale pour une première synchronisation vers le cloud
     await this.enqueueAllLocalRecords();
@@ -1191,7 +1531,14 @@ class LaboDB {
   }
 
   async enqueueAllLocalRecords() {
-    const storeList = [STORES.PROFILE, STORES.MEDICATIONS, STORES.PRACTITIONERS, STORES.MOVEMENTS];
+    const storeList = [
+      STORES.PROFILE,
+      STORES.LABS,
+      STORES.LAB_CATALOG,
+      STORES.MEDICATIONS,
+      STORES.PRACTITIONERS,
+      STORES.MOVEMENTS
+    ];
     for (const storeName of storeList) {
       const items = await this.getAll(storeName);
       for (const item of items) {
@@ -1202,10 +1549,15 @@ class LaboDB {
 
   /**
    * Synchronise les opérations en attente vers Cloud Firestore dès que la connexion est rétablie.
-   * Structure isolée par laboratoireId et delegueId.
+   * Structure strictement cloisonnée par laboratoireId (slug unique) et delegueId (UID Auth) + tenantId.
    */
   async flushSyncQueue() {
-    if (this.isSyncing || !navigator.onLine || !this.fbFirestore || !this.currentUser) {
+    if (this.isSyncing || !navigator.onLine || !this.fbFirestore || !this.currentUser || !this.db) {
+      return { synced: 0 };
+    }
+
+    const bound = await this.getById(STORES.META, 'bound_firebase_uid');
+    if (bound && bound.value && bound.value !== this.currentUser.uid) {
       return { synced: 0 };
     }
 
@@ -1222,9 +1574,15 @@ class LaboDB {
 
     try {
       for (const item of queue) {
+        if (item.tenantId && this.tenantId && item.tenantId !== this.tenantId) {
+          // Sécurité : ignorer et purger toute entrée étrangère à ce tenant
+          await this._deleteLocal(STORES.SYNC_QUEUE, item.id);
+          continue;
+        }
+        const targetLabSlug = item.labSlug || this.laboratoireId;
         const docRef = this.fbFirestore
           .collection('laboratoires')
-          .doc(this.laboratoireId)
+          .doc(targetLabSlug)
           .collection('delegues')
           .doc(delegueId)
           .collection(item.storeName)
@@ -1237,7 +1595,8 @@ class LaboDB {
             {
               ...item.payload,
               delegueId,
-              laboratoireId: this.laboratoireId,
+              laboratoireId: targetLabSlug,
+              tenantId: this.tenantId,
               syncedAt: new Date().toISOString()
             },
             { merge: true }

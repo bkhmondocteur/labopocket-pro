@@ -1,0 +1,418 @@
+rules_version = '2';
+
+// ===============================================================
+// LaboPocket Pro — Cloud Firestore Security Rules (v2)
+// ===============================================================
+//
+// Path hierarchy (matches js/db.js flushSyncQueue):
+//   /laboratoires/{laboratoireId}/delegues/{delegueId}/{storeName}/{docId}
+//
+// Allowed subcollections (storeName):
+//   1. profil_delegue
+//   2. laboratoires
+//   3. referentiel_medicaments
+//   4. catalogue_medicaments
+//   5. annuaire_praticiens
+//   6. mouvements_stock
+//
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Common Sync & Tenant Fields (present on synced documents):
+//   - id: string (required, immutable, 1..128 chars, must match docId)
+//   - delegueId: string (required, immutable, 1..128 chars, must match {delegueId} & request.auth.uid)
+//   - laboratoireId: string (required, immutable, 1..128 chars, must match {laboratoireId})
+//   - tenantId: string (optional, 1..128 chars)
+//   - updatedAt: string (optional, 1..64 chars, ISO 8601 client timestamp)
+//   - syncedAt: string (optional, 1..64 chars, ISO 8601 sync timestamp)
+//
+// Collection: profil_delegue
+// Document ID: {docId} (typically "default_delegate")
+// Fields:
+//   - id, delegueId, laboratoireId, tenantId, updatedAt, syncedAt
+//   - nomComplet: string (required, 1..150 chars)
+//   - matricule: string (optional, 0..64 chars)
+//   - laboratoireNom: string (optional, 0..150 chars)
+//   - zoneGeographique: string (optional, 0..150 chars)
+//   - telephone: string (optional, 0..40 chars)
+//   - email: string (optional, 0..150 chars)
+//   - signatureBase64: string (optional, 0..300000 chars - PNG canvas data URL)
+//
+// Collection: laboratoires
+// Document ID: {docId} (e.g. "lab_...")
+// Fields:
+//   - id, delegueId, laboratoireId, tenantId, updatedAt, syncedAt
+//   - nom: string (required, 1..150 chars)
+//   - code: string (optional, 0..64 chars)
+//   - notes: string (optional, 0..2000 chars)
+//
+// Collection: referentiel_medicaments
+// Document ID: {docId} (e.g. "refmed_...")
+// Fields:
+//   - id, delegueId, laboratoireId, tenantId, updatedAt, syncedAt
+//   - laboId: string (required, 1..128 chars)
+//   - laboNom: string (optional, 0..150 chars)
+//   - nomCommercial: string (required, 1..200 chars)
+//   - dci: string (optional, 0..200 chars)
+//   - dosage: string (optional, 0..100 chars)
+//   - formeGalenique: string (optional, 0..100 chars)
+//   - conditionnement: string (optional, 0..100 chars)
+//   - datePeremption: string (optional, 0..32 chars)
+//   - numeroLot: string (optional, 0..100 chars)
+//   - codeBarre: string (optional, 0..128 chars)
+//   - quantite: number | null (optional, >= 0 && <= 10000000 if non-null)
+//   - seuilAlerteStock: number (optional, >= 0 && <= 1000000)
+//
+// Collection: catalogue_medicaments
+// Document ID: {docId} (e.g. "med_...")
+// Fields:
+//   - id, delegueId, laboratoireId, tenantId, updatedAt, syncedAt
+//   - laboId: string (optional, 0..128 chars)
+//   - laboNom: string (optional, 0..150 chars)
+//   - refId: string (optional, 0..128 chars)
+//   - nomCommercial: string (required, 1..200 chars)
+//   - dci: string (optional, 0..200 chars)
+//   - dosage: string (optional, 0..100 chars)
+//   - formeGalenique: string (optional, 0..100 chars)
+//   - conditionnement: string (optional, 0..100 chars)
+//   - codeBarre: string (optional, 0..128 chars)
+//   - numeroLot: string (optional, 0..100 chars)
+//   - datePeremption: string (optional, 0..32 chars)
+//   - quantiteStockActuel: number (required, >= 0 && <= 10000000)
+//   - seuilAlerteStock: number (optional, >= 0 && <= 1000000)
+//
+// Collection: annuaire_praticiens
+// Document ID: {docId} (e.g. "prac_...")
+// Fields:
+//   - id, delegueId, laboratoireId, tenantId, updatedAt, syncedAt
+//   - titre: string (optional, 0..32 chars)
+//   - nomComplet: string (required, 1..150 chars)
+//   - profession: string (required, one of ['Médecin', 'Pharmacien', 'Dentiste'])
+//   - specialite: string (optional, 0..120 chars)
+//   - lieuExercice: string (optional, 0..200 chars)
+//   - telephone: string (optional, 0..40 chars)
+//   - notes: string (optional, 0..2000 chars)
+//
+// Collection: mouvements_stock
+// Document ID: {docId} (e.g. "mov_...")
+// Fields:
+//   - id, delegueId, laboratoireId, tenantId, updatedAt, syncedAt
+//   - typeMouvement: string (required, one of ['ENTREE_LABO', 'PERIME_RETOUR', 'REMISE_PRATICIEN'])
+//   - dateHeure: string (required, 1..64 chars)
+//   - medicamentId: string (required, 1..128 chars)
+//   - medicamentNomSnapshot: string (required, 1..300 chars)
+//   - medicamentDciSnapshot: string | null (optional, 0..200 chars)
+//   - medicamentDosageSnapshot: string | null (optional, 0..100 chars)
+//   - numeroLot: string | null (optional, 0..100 chars)
+//   - quantite: number (required, >= 0 && <= 10000000)
+//   - praticienId: string | null (optional, 0..128 chars)
+//   - praticienNomSnapshot: string | null (optional, 0..200 chars)
+//   - praticienProfessionSnapshot: string | null (optional, 0..64 chars)
+//   - praticienSpecialiteSnapshot: string | null (optional, 0..120 chars)
+//   - praticienLieuExerciceSnapshot: string | null (optional, 0..200 chars)
+//   - commentaire: string (optional, 0..1000 chars)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------------------------------------------------------------
+    // Helper Functions
+    // ---------------------------------------------------------------
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isNonEmptyPathId(idVal) {
+      return idVal is string && idVal.size() > 0 && idVal.size() <= 128;
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function isValidString(data, field, minLen, maxLen) {
+      return field in data &&
+             data[field] is string &&
+             data[field].size() >= minLen &&
+             data[field].size() <= maxLen;
+    }
+
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+             (data[field] is string &&
+              data[field].size() >= minLen &&
+              data[field].size() <= maxLen);
+    }
+
+    function isValidOptionalNullableString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+             data[field] == null ||
+             (data[field] is string &&
+              data[field].size() >= minLen &&
+              data[field].size() <= maxLen);
+    }
+
+    function isValidNumberRange(val, minVal, maxVal) {
+      return val is number && val >= minVal && val <= maxVal;
+    }
+
+    function isValidOptionalNumberRange(data, field, minVal, maxVal) {
+      return !(field in data) ||
+             isValidNumberRange(data[field], minVal, maxVal);
+    }
+
+    function isValidOptionalNullableNumberRange(data, field, minVal, maxVal) {
+      return !(field in data) ||
+             data[field] == null ||
+             isValidNumberRange(data[field], minVal, maxVal);
+    }
+
+    // Enforce strict tenant & delegate binding on every written document
+    function hasValidTenantContext(data, laboratoireId, delegueId, docId) {
+      return isNonEmptyPathId(laboratoireId) &&
+             isNonEmptyPathId(delegueId) &&
+             isNonEmptyPathId(docId) &&
+             isOwner(delegueId) &&
+             isValidString(data, 'id', 1, 128) &&
+             data.id == docId &&
+             isValidString(data, 'delegueId', 1, 128) &&
+             data.delegueId == delegueId &&
+             isValidString(data, 'laboratoireId', 1, 128) &&
+             data.laboratoireId == laboratoireId &&
+             isValidOptionalString(data, 'tenantId', 1, 128) &&
+             isValidOptionalString(data, 'updatedAt', 1, 64) &&
+             isValidOptionalString(data, 'syncedAt', 1, 64);
+    }
+
+    // Prevent changing ownership, laboratory, or document ID on update
+    function areTenantFieldsImmutable(laboratoireId, delegueId, docId) {
+      return resource != null &&
+             (!('id' in resource.data) || resource.data.id == docId) &&
+             (!('delegueId' in resource.data) || resource.data.delegueId == delegueId) &&
+             (!('laboratoireId' in resource.data) || resource.data.laboratoireId == laboratoireId) &&
+             request.resource.data.id == docId &&
+             request.resource.data.delegueId == delegueId &&
+             request.resource.data.laboratoireId == laboratoireId;
+    }
+
+    // Verify existing document belongs to this delegate & laboratory before delete
+    function canDeleteTenantDoc(laboratoireId, delegueId) {
+      return isOwner(delegueId) &&
+             isNonEmptyPathId(laboratoireId) &&
+             resource != null &&
+             (!('delegueId' in resource.data) || resource.data.delegueId == delegueId) &&
+             (!('laboratoireId' in resource.data) || resource.data.laboratoireId == laboratoireId);
+    }
+
+    // ---------------------------------------------------------------
+    // Domain Validators (Invoked on BOTH create and update)
+    // ---------------------------------------------------------------
+
+    function isValidProfilDelegue(data, laboratoireId, delegueId, docId) {
+      return hasValidTenantContext(data, laboratoireId, delegueId, docId) &&
+             hasRequiredFields(data, ['id', 'delegueId', 'laboratoireId', 'nomComplet']) &&
+             hasOnlyAllowedFields(data, [
+               'id', 'delegueId', 'laboratoireId', 'tenantId', 'updatedAt', 'syncedAt',
+               'nomComplet', 'matricule', 'laboratoireNom', 'zoneGeographique',
+               'telephone', 'email', 'signatureBase64'
+             ]) &&
+             isValidString(data, 'nomComplet', 1, 150) &&
+             isValidOptionalString(data, 'matricule', 0, 64) &&
+             isValidOptionalString(data, 'laboratoireNom', 0, 150) &&
+             isValidOptionalString(data, 'zoneGeographique', 0, 150) &&
+             isValidOptionalString(data, 'telephone', 0, 40) &&
+             isValidOptionalString(data, 'email', 0, 150) &&
+             isValidOptionalString(data, 'signatureBase64', 0, 300000);
+    }
+
+    function isValidLaboratoire(data, laboratoireId, delegueId, docId) {
+      return hasValidTenantContext(data, laboratoireId, delegueId, docId) &&
+             hasRequiredFields(data, ['id', 'delegueId', 'laboratoireId', 'nom']) &&
+             hasOnlyAllowedFields(data, [
+               'id', 'delegueId', 'laboratoireId', 'tenantId', 'updatedAt', 'syncedAt',
+               'nom', 'code', 'notes'
+             ]) &&
+             isValidString(data, 'nom', 1, 150) &&
+             isValidOptionalString(data, 'code', 0, 64) &&
+             isValidOptionalString(data, 'notes', 0, 2000);
+    }
+
+    function isValidReferentielMedicament(data, laboratoireId, delegueId, docId) {
+      return hasValidTenantContext(data, laboratoireId, delegueId, docId) &&
+             hasRequiredFields(data, ['id', 'delegueId', 'laboratoireId', 'laboId', 'nomCommercial']) &&
+             hasOnlyAllowedFields(data, [
+               'id', 'delegueId', 'laboratoireId', 'tenantId', 'updatedAt', 'syncedAt',
+               'laboId', 'laboNom', 'nomCommercial', 'dci', 'dosage',
+               'formeGalenique', 'conditionnement', 'datePeremption',
+               'numeroLot', 'codeBarre', 'quantite', 'seuilAlerteStock'
+             ]) &&
+             isValidString(data, 'laboId', 1, 128) &&
+             isValidOptionalString(data, 'laboNom', 0, 150) &&
+             isValidString(data, 'nomCommercial', 1, 200) &&
+             isValidOptionalString(data, 'dci', 0, 200) &&
+             isValidOptionalString(data, 'dosage', 0, 100) &&
+             isValidOptionalString(data, 'formeGalenique', 0, 100) &&
+             isValidOptionalString(data, 'conditionnement', 0, 100) &&
+             isValidOptionalString(data, 'datePeremption', 0, 32) &&
+             isValidOptionalString(data, 'numeroLot', 0, 100) &&
+             isValidOptionalString(data, 'codeBarre', 0, 128) &&
+             isValidOptionalNullableNumberRange(data, 'quantite', 0, 10000000) &&
+             isValidOptionalNumberRange(data, 'seuilAlerteStock', 0, 1000000);
+    }
+
+    function isValidCatalogueMedicament(data, laboratoireId, delegueId, docId) {
+      return hasValidTenantContext(data, laboratoireId, delegueId, docId) &&
+             hasRequiredFields(data, [
+               'id', 'delegueId', 'laboratoireId', 'nomCommercial', 'quantiteStockActuel'
+             ]) &&
+             hasOnlyAllowedFields(data, [
+               'id', 'delegueId', 'laboratoireId', 'tenantId', 'updatedAt', 'syncedAt',
+               'laboId', 'laboNom', 'refId', 'nomCommercial', 'dci', 'dosage',
+               'formeGalenique', 'conditionnement', 'codeBarre', 'numeroLot',
+               'datePeremption', 'quantiteStockActuel', 'seuilAlerteStock'
+             ]) &&
+             isValidOptionalString(data, 'laboId', 0, 128) &&
+             isValidOptionalString(data, 'laboNom', 0, 150) &&
+             isValidOptionalString(data, 'refId', 0, 128) &&
+             isValidString(data, 'nomCommercial', 1, 200) &&
+             isValidOptionalString(data, 'dci', 0, 200) &&
+             isValidOptionalString(data, 'dosage', 0, 100) &&
+             isValidOptionalString(data, 'formeGalenique', 0, 100) &&
+             isValidOptionalString(data, 'conditionnement', 0, 100) &&
+             isValidOptionalString(data, 'codeBarre', 0, 128) &&
+             isValidOptionalString(data, 'numeroLot', 0, 100) &&
+             isValidOptionalString(data, 'datePeremption', 0, 32) &&
+             isValidNumberRange(data.quantiteStockActuel, 0, 10000000) &&
+             isValidOptionalNumberRange(data, 'seuilAlerteStock', 0, 1000000);
+    }
+
+    function isValidPraticien(data, laboratoireId, delegueId, docId) {
+      return hasValidTenantContext(data, laboratoireId, delegueId, docId) &&
+             hasRequiredFields(data, [
+               'id', 'delegueId', 'laboratoireId', 'nomComplet', 'profession'
+             ]) &&
+             hasOnlyAllowedFields(data, [
+               'id', 'delegueId', 'laboratoireId', 'tenantId', 'updatedAt', 'syncedAt',
+               'titre', 'nomComplet', 'profession', 'specialite',
+               'lieuExercice', 'telephone', 'notes'
+             ]) &&
+             isValidOptionalString(data, 'titre', 0, 32) &&
+             isValidString(data, 'nomComplet', 1, 150) &&
+             data.profession in ['Médecin', 'Pharmacien', 'Dentiste'] &&
+             isValidOptionalString(data, 'specialite', 0, 120) &&
+             isValidOptionalString(data, 'lieuExercice', 0, 200) &&
+             isValidOptionalString(data, 'telephone', 0, 40) &&
+             isValidOptionalString(data, 'notes', 0, 2000);
+    }
+
+    function isValidMouvementStock(data, laboratoireId, delegueId, docId) {
+      return hasValidTenantContext(data, laboratoireId, delegueId, docId) &&
+             hasRequiredFields(data, [
+               'id', 'delegueId', 'laboratoireId', 'typeMouvement', 'dateHeure',
+               'medicamentId', 'medicamentNomSnapshot', 'quantite'
+             ]) &&
+             hasOnlyAllowedFields(data, [
+               'id', 'delegueId', 'laboratoireId', 'tenantId', 'updatedAt', 'syncedAt',
+               'typeMouvement', 'dateHeure', 'medicamentId', 'medicamentNomSnapshot',
+               'medicamentDciSnapshot', 'medicamentDosageSnapshot', 'numeroLot',
+               'quantite', 'praticienId', 'praticienNomSnapshot',
+               'praticienProfessionSnapshot', 'praticienSpecialiteSnapshot',
+               'praticienLieuExerciceSnapshot', 'commentaire'
+             ]) &&
+             data.typeMouvement in ['ENTREE_LABO', 'PERIME_RETOUR', 'REMISE_PRATICIEN'] &&
+             isValidString(data, 'dateHeure', 1, 64) &&
+             isValidString(data, 'medicamentId', 1, 128) &&
+             isValidString(data, 'medicamentNomSnapshot', 1, 300) &&
+             isValidOptionalNullableString(data, 'medicamentDciSnapshot', 0, 200) &&
+             isValidOptionalNullableString(data, 'medicamentDosageSnapshot', 0, 100) &&
+             isValidOptionalNullableString(data, 'numeroLot', 0, 100) &&
+             isValidNumberRange(data.quantite, 0, 10000000) &&
+             isValidOptionalNullableString(data, 'praticienId', 0, 128) &&
+             isValidOptionalNullableString(data, 'praticienNomSnapshot', 0, 200) &&
+             isValidOptionalNullableString(data, 'praticienProfessionSnapshot', 0, 64) &&
+             isValidOptionalNullableString(data, 'praticienSpecialiteSnapshot', 0, 120) &&
+             isValidOptionalNullableString(data, 'praticienLieuExerciceSnapshot', 0, 200) &&
+             isValidOptionalString(data, 'commentaire', 0, 1000);
+    }
+
+    // ---------------------------------------------------------------
+    // Multi-Tenant & Per-Delegate Isolated Subtree
+    // ---------------------------------------------------------------
+
+    match /laboratoires/{laboratoireId}/delegues/{delegueId} {
+
+      // 1. profil_delegue
+      match /profil_delegue/{docId} {
+        allow read: if isOwner(delegueId) && isNonEmptyPathId(laboratoireId);
+        allow create: if isValidProfilDelegue(request.resource.data, laboratoireId, delegueId, docId);
+        allow update: if isValidProfilDelegue(request.resource.data, laboratoireId, delegueId, docId) &&
+                         areTenantFieldsImmutable(laboratoireId, delegueId, docId);
+        allow delete: if canDeleteTenantDoc(laboratoireId, delegueId);
+      }
+
+      // 2. laboratoires
+      match /laboratoires/{docId} {
+        allow read: if isOwner(delegueId) && isNonEmptyPathId(laboratoireId);
+        allow create: if isValidLaboratoire(request.resource.data, laboratoireId, delegueId, docId);
+        allow update: if isValidLaboratoire(request.resource.data, laboratoireId, delegueId, docId) &&
+                         areTenantFieldsImmutable(laboratoireId, delegueId, docId);
+        allow delete: if canDeleteTenantDoc(laboratoireId, delegueId);
+      }
+
+      // 3. referentiel_medicaments
+      match /referentiel_medicaments/{docId} {
+        allow read: if isOwner(delegueId) && isNonEmptyPathId(laboratoireId);
+        allow create: if isValidReferentielMedicament(request.resource.data, laboratoireId, delegueId, docId);
+        allow update: if isValidReferentielMedicament(request.resource.data, laboratoireId, delegueId, docId) &&
+                         areTenantFieldsImmutable(laboratoireId, delegueId, docId);
+        allow delete: if canDeleteTenantDoc(laboratoireId, delegueId);
+      }
+
+      // 4. catalogue_medicaments
+      match /catalogue_medicaments/{docId} {
+        allow read: if isOwner(delegueId) && isNonEmptyPathId(laboratoireId);
+        allow create: if isValidCatalogueMedicament(request.resource.data, laboratoireId, delegueId, docId);
+        allow update: if isValidCatalogueMedicament(request.resource.data, laboratoireId, delegueId, docId) &&
+                         areTenantFieldsImmutable(laboratoireId, delegueId, docId);
+        allow delete: if canDeleteTenantDoc(laboratoireId, delegueId);
+      }
+
+      // 5. annuaire_praticiens
+      match /annuaire_praticiens/{docId} {
+        allow read: if isOwner(delegueId) && isNonEmptyPathId(laboratoireId);
+        allow create: if isValidPraticien(request.resource.data, laboratoireId, delegueId, docId);
+        allow update: if isValidPraticien(request.resource.data, laboratoireId, delegueId, docId) &&
+                         areTenantFieldsImmutable(laboratoireId, delegueId, docId);
+        allow delete: if canDeleteTenantDoc(laboratoireId, delegueId);
+      }
+
+      // 6. mouvements_stock
+      match /mouvements_stock/{docId} {
+        allow read: if isOwner(delegueId) && isNonEmptyPathId(laboratoireId);
+        allow create: if isValidMouvementStock(request.resource.data, laboratoireId, delegueId, docId);
+        allow update: if isValidMouvementStock(request.resource.data, laboratoireId, delegueId, docId) &&
+                         areTenantFieldsImmutable(laboratoireId, delegueId, docId);
+        allow delete: if canDeleteTenantDoc(laboratoireId, delegueId);
+      }
+    }
+
+    // ---------------------------------------------------------------
+    // Default Deny-All Fallback
+    // ---------------------------------------------------------------
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -18,7 +18,6 @@
     labCatalog: [],
     activeLabCatalog: [],
     stockFilter: 'all',
-    stockLabFilter: '',
     stockSearch: '',
     pracProfessionFilter: 'Tous',
     pracLocationFilter: '',
@@ -139,7 +138,8 @@
   function renderHeaderProfile() {
     const p = state.profile;
     if (!p) return;
-    const labName = state.activeLicense ? state.activeLicense.laboratoireNom : p.laboratoireNom;
+    const activeLab = state.laboratories.find((l) => l.id === state.activeLabId);
+    const labName = (activeLab ? activeLab.nom : '') || (state.activeLicense ? state.activeLicense.laboratoireNom : p.laboratoireNom);
     const delegateName = state.activeLicense ? state.activeLicense.delegueNom : p.nomComplet;
 
     document.getElementById('header-lab-name').textContent = labName || 'Laboratoire Pharmaceutique';
@@ -268,20 +268,20 @@
   function renderStock() {
     const labFilterEl = document.getElementById('stock-lab-filter');
     if (labFilterEl) {
-      labFilterEl.innerHTML =
-        `<option value="">Tous les laboratoires</option>` +
-        state.laboratories.map((l) => `<option value="${esc(l.id)}">${esc(l.nom)}</option>`).join('');
-      if (state.stockLabFilter && !state.laboratories.some((l) => l.id === state.stockLabFilter)) {
-        state.stockLabFilter = '';
+      if (state.laboratories.length > 0) {
+        labFilterEl.innerHTML = state.laboratories
+          .map((l) => `<option value="${esc(l.id)}">Labo actif : ${esc(l.nom)}</option>`)
+          .join('');
+        labFilterEl.value = state.activeLabId || state.laboratories[0].id;
+      } else {
+        labFilterEl.innerHTML = `<option value="">Aucun laboratoire actif</option>`;
       }
-      labFilterEl.value = state.stockLabFilter;
     }
 
     const container = document.getElementById('stock-list-container');
     const q = state.stockSearch.trim().toLowerCase();
 
     const filtered = state.medications.filter((med) => {
-      if (state.stockLabFilter && med.laboId !== state.stockLabFilter) return false;
       const st = window.LaboDB.getMedicationStatus(med);
       if (state.stockFilter === 'ok' && st.severity !== 'ok') return false;
       if (state.stockFilter === 'low' && !st.isLow && !st.isOut) return false;
@@ -534,7 +534,10 @@
 
       const med = editId ? state.medications.find((m) => m.id === editId) : null;
       if (med) {
-        if (labSel) labSel.value = med.laboId || '';
+        if (labSel) {
+          labSel.value = med.laboId || state.activeLabId || '';
+          labSel.disabled = true;
+        }
         document.getElementById('med-nom').value = med.nomCommercial;
         document.getElementById('med-dci').value = med.dci || '';
         document.getElementById('med-dosage').value = med.dosage || '';
@@ -552,7 +555,8 @@
         document.getElementById('med-supply-mode').value = 'new_or_edit';
         document.getElementById('med-id').value = '';
         if (labSel) {
-          labSel.value = state.stockLabFilter || state.activeLabId || state.laboratories[0]?.id || '';
+          labSel.value = state.activeLabId || state.laboratories[0]?.id || '';
+          labSel.disabled = Boolean(state.activeLabId);
         }
         document.getElementById('med-forme').value = 'Comprimé';
         document.getElementById('med-threshold').value = '10';
@@ -1257,10 +1261,8 @@
     loadSignatureToCanvas(p.signatureBase64 || '');
 
     const cfgMeta = await window.LaboDB.getById(window.LABO_STORES.META, 'firebase_config');
-    if (cfgMeta) {
-      document.getElementById('fb-config-json').value = JSON.stringify(cfgMeta.value, null, 2);
-      document.getElementById('fb-lab-id').value = cfgMeta.laboratoireId || '';
-    }
+    document.getElementById('fb-config-json').value = cfgMeta ? JSON.stringify(cfgMeta.value, null, 2) : '';
+    document.getElementById('fb-lab-id').value = (cfgMeta && cfgMeta.laboratoireId) || window.LaboDB.laboratoireId || '';
 
     switchProfileTab(tabName);
     renderFirebaseStatusBox(await window.LaboDB.getSyncStatus());
@@ -1801,14 +1803,21 @@
       e.target.value = '';
       if (!file) return;
       try {
-        await importExcelForLaboratory(file, state.stockLabFilter || state.activeLabId, { replace: false });
+        await importExcelForLaboratory(file, state.activeLabId, { replace: false });
       } catch (err) {
         showToast(err.message, 'error');
       }
     });
-    document.getElementById('stock-lab-filter').addEventListener('change', (e) => {
-      state.stockLabFilter = e.target.value;
-      renderStock();
+    document.getElementById('stock-lab-filter').addEventListener('change', async (e) => {
+      const nextLabId = e.target.value;
+      if (!nextLabId || nextLabId === state.activeLabId) return;
+      await window.LaboDB.setActiveLaboratoryId(nextLabId);
+      state.settingsLabId = nextLabId;
+      state.distCart = [];
+      state.distSelectedPractitionerId = null;
+      await refreshAllData();
+      const lab = state.laboratories.find((l) => l.id === nextLabId);
+      showToast(`Base active basculée sur « ${lab ? lab.nom : 'Laboratoire'} » (données isolées).`, 'info');
     });
     document.getElementById('stock-search-input').addEventListener('input', (e) => {
       state.stockSearch = e.target.value;
@@ -2177,11 +2186,24 @@
     });
 
     document.getElementById('btn-revoke-license').addEventListener('click', async () => {
-      if (!window.confirm('Déconnecter la licence actuelle de cet appareil ? (Vos données locales restent conservées.)')) {
+      if (!window.confirm('Déconnecter la licence actuelle de cet appareil ? (La base locale de ce délégué reste isolée et conservée.)')) {
         return;
       }
+      await window.LaboDB.closeSession();
       await window.LaboLicense.clearLicense();
       state.activeLicense = null;
+      state.profile = null;
+      state.medications = [];
+      state.practitioners = [];
+      state.movements = [];
+      state.laboratories = [];
+      state.activeLabId = '';
+      state.settingsLabId = '';
+      state.labCatalog = [];
+      state.activeLabCatalog = [];
+      state.distCart = [];
+      state.distSelectedPractitionerId = null;
+      state.lastReportData = null;
       closeModal('modal-profile');
       document.getElementById('app-shell').classList.add('hidden');
       document.getElementById('license-gate').classList.remove('hidden');
@@ -2223,8 +2245,10 @@
     document.getElementById('btn-set-active-lab').addEventListener('click', async () => {
       if (!state.settingsLabId) return;
       await window.LaboDB.setActiveLaboratoryId(state.settingsLabId);
+      state.distCart = [];
+      state.distSelectedPractitionerId = null;
       await refreshAllData();
-      showToast('Laboratoire actif mis à jour.', 'success');
+      showToast('Laboratoire actif mis à jour (base strictement isolée).', 'success');
     });
 
     document.getElementById('btn-delete-lab').addEventListener('click', async () => {
@@ -2562,22 +2586,15 @@
         await window.LaboLicense.saveLicense(check.license);
         state.activeLicense = check.license;
 
-        await window.LaboDB.saveProfile({
-          laboratoireNom: check.license.laboratoireNom,
-          nomComplet: check.license.delegueNom
-        });
+        // Ouvre la base IndexedDB strictement isolée pour ce couple (Laboratoire, Délégué)
+        await window.LaboDB.initForLicense(check.license);
 
-        const labs = await window.LaboDB.getLaboratories();
-        const existingLab = labs.find((l) => l.nom.toLowerCase() === check.license.laboratoireNom.toLowerCase());
-        if (!existingLab) {
-          const createdLab = await window.LaboDB.saveLaboratory({ nom: check.license.laboratoireNom });
-          await window.LaboDB.setActiveLaboratoryId(createdLab.id);
-        } else {
-          await window.LaboDB.setActiveLaboratoryId(existingLab.id);
-        }
+        state.distCart = [];
+        state.distSelectedPractitionerId = null;
+        state.settingsLabId = '';
 
         await unlockAndStartApp();
-        showToast('Licence activée avec succès ! Bienvenue dans LaboPocket Pro.', 'success');
+        showToast('Licence activée avec succès ! Session et base de données isolées prêtes.', 'success');
       } catch (err) {
         console.error('Erreur activation licence:', err);
         errBox.textContent = err.message || 'Erreur lors de l’activation de la licence.';
@@ -2590,12 +2607,8 @@
     document.getElementById('license-gate').classList.add('hidden');
     document.getElementById('app-shell').classList.remove('hidden');
 
-    // S'assurer que le laboratoire de la licence existe (sans aucune base médicamenteuse préremplie)
-    const labs = await window.LaboDB.getLaboratories();
-    const licLabName = state.activeLicense?.laboratoireNom;
-    if (labs.length === 0 && licLabName) {
-      const createdLab = await window.LaboDB.saveLaboratory({ nom: licLabName });
-      await window.LaboDB.setActiveLaboratoryId(createdLab.id);
+    if (state.activeLicense && window.LaboDB.tenantId === '') {
+      await window.LaboDB.initForLicense(state.activeLicense);
     }
 
     await refreshAllData();
