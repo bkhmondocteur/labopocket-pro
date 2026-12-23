@@ -162,10 +162,10 @@
       label.textContent = 'Hors-ligne';
     } else if (status.authenticated) {
       pill.classList.add('online');
-      label.textContent = 'Cloud Sync';
+      label.textContent = 'Cloud';
     } else {
       pill.classList.add('online');
-      label.textContent = 'En ligne (Local)';
+      label.textContent = 'En ligne';
     }
 
     if (status.pendingCount > 0) {
@@ -199,7 +199,11 @@
     }
 
     document.getElementById('kpi-total-boxes').textContent = totalBoxes;
-    document.getElementById('kpi-today-deliveries').textContent = `${todayDeliveries.length} (${todayBoxes} btes)`;
+    document.getElementById('kpi-today-deliveries').textContent = todayDeliveries.length;
+    const todayBoxesEl = document.getElementById('kpi-today-boxes');
+    if (todayBoxesEl) {
+      todayBoxesEl.textContent = `(${todayBoxes} bte${todayBoxes > 1 ? 's' : ''})`;
+    }
     document.getElementById('kpi-low-stock').textContent = lowStockMeds.length;
     document.getElementById('kpi-expiring-soon').textContent = expiringMeds.length;
 

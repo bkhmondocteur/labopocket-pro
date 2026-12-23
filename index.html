@@ -78,16 +78,17 @@
     <header class="app-header">
       <div class="header-left" id="btn-go-home" role="button" tabindex="0" aria-label="Retour à l'accueil">
         <img src="./assets/logo.png" alt="Logo LaboPocket Pro" class="brand-logo" />
-        <div class="brand-text">
-          <h1 class="brand-title">LaboPocket <span class="brand-pro">Pro</span></h1>
-          <p class="brand-lab-line" id="header-lab-name">Laboratoire Pharmaceutique</p>
-          <p class="brand-delegate-line" id="header-delegate-name">Chargement du profil…</p>
-        </div>
+        <h1 class="brand-title">LaboPocket <span class="brand-pro">Pro</span></h1>
+      </div>
+
+      <div class="header-identity">
+        <p class="brand-lab-line" id="header-lab-name">Laboratoire Pharmaceutique</p>
+        <p class="brand-delegate-line" id="header-delegate-name">Chargement du profil…</p>
       </div>
 
       <div class="header-actions">
         <button type="button" class="btn btn-gold btn-xs hidden" id="btn-install-pwa" title="Installer LaboPocket Pro sur cet appareil">
-          Installer PWA
+          Installer
         </button>
 
         <button type="button" class="sync-pill online" id="btn-sync-status" title="État de synchronisation réseau et cloud">
@@ -96,9 +97,9 @@
           <span class="sync-badge hidden" id="sync-pending-badge">0</span>
         </button>
 
-        <button type="button" class="sync-pill header-settings-btn" id="btn-open-profile" aria-label="Menu Réglages" title="Réglages : Bases Labos, Praticiens, Sauvegarde locale, Profil &amp; Cloud">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px;"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-          <span>Réglages</span>
+        <button type="button" class="sync-pill header-settings-btn" id="btn-open-profile" aria-label="Réglages" title="Réglages : Bases Labos, Praticiens, Sauvegarde locale, Profil &amp; Cloud">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span class="settings-label">Réglages</span>
         </button>
       </div>
     </header>
@@ -140,7 +141,7 @@
             </div>
             <div class="kpi-content">
               <span class="kpi-value" id="kpi-today-deliveries">0</span>
-              <span class="kpi-label">Remises aujourd'hui</span>
+              <span class="kpi-label">Remises du jour <span class="kpi-sub" id="kpi-today-boxes">(0 bte)</span></span>
             </div>
           </article>
 
