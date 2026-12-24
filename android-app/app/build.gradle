@@ -75,10 +75,29 @@ tasks.register('syncWebAssets', Copy) {
         include 'css/**'
         include 'js/**'
         include 'assets/**'
+        exclude '**/desktop.ini'
+        exclude '**/Thumbs.db'
+        exclude '**/.DS_Store'
     }
     into targetAssets
 }
 
+tasks.register('cleanOsJunkRes') {
+    doLast {
+        def junkNames = ['desktop.ini', 'Thumbs.db', '.DS_Store'] as Set
+        [file("${projectDir}/src/main/res"), file("${projectDir}/src/main/assets")].each { dir ->
+            if (dir.exists()) {
+                dir.eachFileRecurse { f ->
+                    if (f.isFile() && junkNames.contains(f.name)) {
+                        f.delete()
+                    }
+                }
+            }
+        }
+    }
+}
+
+preBuild.dependsOn('cleanOsJunkRes')
 preBuild.dependsOn('syncWebAssets')
 
 dependencies {

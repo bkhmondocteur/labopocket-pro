@@ -1,3 +1,11 @@
 plugins {
     id 'com.android.application' version '8.2.2' apply false
 }
+
+// Évite les verrous Google Drive / Windows sur D:\Sauvegarde MEDWIN lors de clean/assembleRelease
+allprojects {
+    def localBase = System.getenv('LOCALAPPDATA') ?: System.getProperty('java.io.tmpdir')
+    if (localBase) {
+        layout.buildDirectory.set(file("${localBase}/GradleBuilds/LaboPocketPro/${project.name}"))
+    }
+}
