@@ -86,6 +86,8 @@ rules_version = '2';
 // Document ID: {docId} (e.g. "prac_...")
 // Fields:
 //   - id, delegueId, laboratoireId, tenantId, updatedAt, syncedAt
+//   - laboId: string (optional, 0..128 chars)
+//   - laboNom: string (optional, 0..150 chars)
 //   - titre: string (optional, 0..32 chars)
 //   - nomComplet: string (required, 1..150 chars)
 //   - profession: string (required, one of ['Médecin', 'Pharmacien', 'Dentiste'])
@@ -98,6 +100,8 @@ rules_version = '2';
 // Document ID: {docId} (e.g. "mov_...")
 // Fields:
 //   - id, delegueId, laboratoireId, tenantId, updatedAt, syncedAt
+//   - laboId: string (optional, 0..128 chars)
+//   - laboNom: string (optional, 0..150 chars)
 //   - typeMouvement: string (required, one of ['ENTREE_LABO', 'PERIME_RETOUR', 'REMISE_PRATICIEN'])
 //   - dateHeure: string (required, 1..64 chars)
 //   - medicamentId: string (required, 1..128 chars)
@@ -305,9 +309,11 @@ service cloud.firestore {
              ]) &&
              hasOnlyAllowedFields(data, [
                'id', 'delegueId', 'laboratoireId', 'tenantId', 'updatedAt', 'syncedAt',
-               'titre', 'nomComplet', 'profession', 'specialite',
+               'laboId', 'laboNom', 'titre', 'nomComplet', 'profession', 'specialite',
                'lieuExercice', 'telephone', 'notes'
              ]) &&
+             isValidOptionalString(data, 'laboId', 0, 128) &&
+             isValidOptionalString(data, 'laboNom', 0, 150) &&
              isValidOptionalString(data, 'titre', 0, 32) &&
              isValidString(data, 'nomComplet', 1, 150) &&
              data.profession in ['Médecin', 'Pharmacien', 'Dentiste'] &&
@@ -325,12 +331,14 @@ service cloud.firestore {
              ]) &&
              hasOnlyAllowedFields(data, [
                'id', 'delegueId', 'laboratoireId', 'tenantId', 'updatedAt', 'syncedAt',
-               'typeMouvement', 'dateHeure', 'medicamentId', 'medicamentNomSnapshot',
-               'medicamentDciSnapshot', 'medicamentDosageSnapshot', 'numeroLot',
-               'quantite', 'praticienId', 'praticienNomSnapshot',
+               'laboId', 'laboNom', 'typeMouvement', 'dateHeure', 'medicamentId',
+               'medicamentNomSnapshot', 'medicamentDciSnapshot', 'medicamentDosageSnapshot',
+               'numeroLot', 'quantite', 'praticienId', 'praticienNomSnapshot',
                'praticienProfessionSnapshot', 'praticienSpecialiteSnapshot',
                'praticienLieuExerciceSnapshot', 'commentaire'
              ]) &&
+             isValidOptionalString(data, 'laboId', 0, 128) &&
+             isValidOptionalString(data, 'laboNom', 0, 150) &&
              data.typeMouvement in ['ENTREE_LABO', 'PERIME_RETOUR', 'REMISE_PRATICIEN'] &&
              isValidString(data, 'dateHeure', 1, 64) &&
              isValidString(data, 'medicamentId', 1, 128) &&
