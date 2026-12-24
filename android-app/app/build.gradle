@@ -1,0 +1,85 @@
+import groovy.json.JsonSlurper
+
+plugins {
+    id 'com.android.application'
+}
+
+def versionJsonFile = file("${rootProject.projectDir}/../version.json")
+def appMeta = versionJsonFile.exists() ? new JsonSlurper().parse(versionJsonFile) : [version: "1.1.0", versionCode: 11]
+
+def keystorePropsFile = rootProject.file("keystore.properties")
+def keystoreProps = new Properties()
+if (keystorePropsFile.exists()) {
+    keystoreProps.load(new FileInputStream(keystorePropsFile))
+}
+
+android {
+    namespace 'com.labopocket.pro'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.labopocket.pro"
+        minSdk 24
+        targetSdk 34
+        versionCode((appMeta.versionCode ?: 11) as int)
+        versionName((appMeta.version ?: "1.1.0").toString())
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    signingConfigs {
+        release {
+            if (keystorePropsFile.exists()) {
+                storeFile rootProject.file(keystoreProps.getProperty("storeFile"))
+                storePassword keystoreProps.getProperty("storePassword")
+                keyAlias keystoreProps.getProperty("keyAlias")
+                keyPassword keystoreProps.getProperty("keyPassword")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            shrinkResources false
+            if (keystorePropsFile.exists()) {
+                signingConfig signingConfigs.release
+            } else {
+                signingConfig signingConfigs.debug
+            }
+        }
+        debug {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+tasks.register('syncWebAssets', Copy) {
+    def webRoot = file("${rootProject.projectDir}/..")
+    def targetAssets = file("${projectDir}/src/main/assets/public")
+    doFirst {
+        targetAssets.deleteDir()
+        targetAssets.mkdirs()
+    }
+    from(webRoot) {
+        include 'index.html'
+        include 'manifest.json'
+        include 'version.json'
+        include 'css/**'
+        include 'js/**'
+        include 'assets/**'
+    }
+    into targetAssets
+}
+
+preBuild.dependsOn('syncWebAssets')
+
+dependencies {
+}

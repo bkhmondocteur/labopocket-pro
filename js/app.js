@@ -5,9 +5,16 @@
 (function () {
   'use strict';
 
+  const APP_VERSION = '1.1.0';
+  const APP_VERSION_CODE = 11;
+  const REMOTE_VERSION_URL = 'https://bkhmondocteur.github.io/labopocket-pro/version.json';
+  const DEFAULT_APK_URL = 'https://bkhmondocteur.github.io/labopocket-pro/downloads/LaboPocket-Pro.apk';
+
   const state = {
     currentView: 'dashboard',
     activeLicense: null,
+    updateInfo: null,
+    updateBannerDismissed: false,
     profile: null,
     medications: [],
     practitioners: [],
@@ -1269,6 +1276,7 @@
     renderSettingsLabsTab();
     renderSettingsPractitionersTab();
     await renderSettingsBackupTab();
+    renderUpdateStatusBox();
     openModal('modal-profile');
   }
 
@@ -1710,6 +1718,17 @@
   }
 
   function downloadTextFile(filename, content, mimeType = 'application/json') {
+    if (window.AndroidBridge && typeof window.AndroidBridge.saveBase64File === 'function') {
+      try {
+        const bytes = new TextEncoder().encode(content);
+        let bin = '';
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        window.AndroidBridge.saveBase64File(filename, mimeType, btoa(bin));
+        return;
+      } catch (e) {
+        // Fallback standard
+      }
+    }
     const blob = new Blob([content], { type: mimeType });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -1719,6 +1738,251 @@
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function setupAndroidBridge() {
+    if (!window.AndroidBridge) return;
+
+    window.onAndroidFileSaved = (msg, ok) => {
+      showToast(msg || (ok ? 'Fichier enregistré dans Téléchargements.' : 'Erreur d’enregistrement.'), ok ? 'success' : 'error');
+    };
+
+    window.onAndroidUpdateProgress = (pct, msg, isError) => {
+      const wrap = document.getElementById('update-progress-wrap');
+      const bar = document.getElementById('update-progress-bar');
+      const pctEl = document.getElementById('update-progress-pct');
+      const labelEl = document.getElementById('update-progress-label');
+      if (wrap) wrap.classList.remove('hidden');
+      const safePct = Math.max(0, Math.min(100, Number(pct) || 0));
+      if (bar) bar.style.width = `${safePct}%`;
+      if (pctEl) pctEl.textContent = `${safePct}%`;
+      if (labelEl && msg) labelEl.textContent = msg;
+      if (isError) {
+        showToast(msg || 'Erreur lors de la mise à jour.', 'error');
+      } else if (safePct >= 100 && msg) {
+        showToast(msg, 'success');
+      }
+    };
+
+    if (typeof window.AndroidBridge.saveBase64File === 'function') {
+      const origClick = HTMLAnchorElement.prototype.click;
+      HTMLAnchorElement.prototype.click = function () {
+        const href = this.getAttribute('href') || this.href || '';
+        const dlName = this.getAttribute('download') || 'export-labopocket';
+        if (this.hasAttribute('download') && href.startsWith('blob:')) {
+          fetch(href)
+            .then((r) => r.blob())
+            .then((blob) => {
+              const reader = new FileReader();
+              reader.onloadend = () => {
+                const res = String(reader.result || '');
+                const b64 = res.includes(',') ? res.split(',')[1] : '';
+                if (b64) {
+                  window.AndroidBridge.saveBase64File(dlName, blob.type || 'application/octet-stream', b64);
+                }
+              };
+              reader.readAsDataURL(blob);
+            })
+            .catch(() => origClick.call(this));
+          return;
+        }
+        if (this.hasAttribute('download') && href.startsWith('data:')) {
+          const commaIdx = href.indexOf(',');
+          if (commaIdx > 0) {
+            const meta = href.slice(5, commaIdx);
+            const mime = meta.split(';')[0] || 'application/octet-stream';
+            const b64 = href.slice(commaIdx + 1);
+            window.AndroidBridge.saveBase64File(dlName, mime, b64);
+            return;
+          }
+        }
+        return origClick.call(this);
+      };
+    }
+  }
+
+  function getInstalledAppInfo() {
+    if (window.AndroidBridge && typeof window.AndroidBridge.getAppInfo === 'function') {
+      try {
+        const parsed = JSON.parse(window.AndroidBridge.getAppInfo());
+        return {
+          version: parsed.versionName || APP_VERSION,
+          versionCode: Number(parsed.versionCode) || APP_VERSION_CODE,
+          isAndroidApk: true
+        };
+      } catch (e) {
+        // Fallback
+      }
+    }
+    return {
+      version: APP_VERSION,
+      versionCode: APP_VERSION_CODE,
+      isAndroidApk: Boolean(window.AndroidBridge)
+    };
+  }
+
+  function compareSemver(a, b) {
+    const pa = String(a || '0').replace(/^v/i, '').split('.').map((x) => parseInt(x, 10) || 0);
+    const pb = String(b || '0').replace(/^v/i, '').split('.').map((x) => parseInt(x, 10) || 0);
+    const len = Math.max(pa.length, pb.length);
+    for (let i = 0; i < len; i++) {
+      const va = pa[i] || 0;
+      const vb = pb[i] || 0;
+      if (va > vb) return 1;
+      if (va < vb) return -1;
+    }
+    return 0;
+  }
+
+  function renderUpdateStatusBox() {
+    const box = document.getElementById('update-status-box');
+    const banner = document.getElementById('update-available-banner');
+    const bannerText = document.getElementById('update-banner-text');
+    const btnUpdate = document.getElementById('btn-perform-update');
+    const btnDlApk = document.getElementById('btn-download-apk');
+    const local = getInstalledAppInfo();
+    const info = state.updateInfo;
+
+    const apkHref = (info && info.remote && info.remote.apkUrl) || DEFAULT_APK_URL;
+    if (btnDlApk) btnDlApk.href = apkHref;
+
+    if (box) {
+      const modeLabel = local.isAndroidApk ? 'Application Android (APK)' : 'Application Web (PWA)';
+      let html = `<strong>Version installée :</strong> v${esc(local.version)} (build ${local.versionCode}) — ${esc(modeLabel)}`;
+
+      if (info && info.checkedAt) {
+        if (info.error) {
+          html += `<br><span style="color:var(--warn);">Vérification impossible : ${esc(info.error)}</span>`;
+        } else if (info.hasUpdate && info.remote) {
+          html += `<br><strong style="color:var(--ok);">Nouvelle version disponible : v${esc(info.remote.version)}</strong>`;
+          if (info.remote.buildDate) html += ` (${esc(info.remote.buildDate)})`;
+          if (info.remote.notes) html += `<div style="margin-top:0.25rem;font-size:0.8rem;">${esc(info.remote.notes)}</div>`;
+        } else if (info.remote) {
+          html += `<br><span style="color:var(--ok);font-weight:600;">Vous utilisez déjà la dernière version (v${esc(info.remote.version)}).</span>`;
+        }
+      } else {
+        html += `<br><span style="color:var(--text-muted);">Cliquez sur « Vérifier les mises à jour » pour interroger GitHub.</span>`;
+      }
+      box.innerHTML = html;
+    }
+
+    if (btnUpdate) {
+      if (info && info.hasUpdate) {
+        btnUpdate.textContent = local.isAndroidApk
+          ? `Télécharger et installer v${info.remote.version}`
+          : `Mettre à jour vers v${info.remote.version}`;
+      } else {
+        btnUpdate.textContent = local.isAndroidApk
+          ? 'Rechercher / Installer mise à jour APK'
+          : 'Actualiser l’application (PWA)';
+      }
+    }
+
+    if (banner && bannerText) {
+      if (info && info.hasUpdate && info.remote && !state.updateBannerDismissed) {
+        bannerText.innerHTML = `<strong>Mise à jour disponible : v${esc(info.remote.version)}</strong>${
+          info.remote.notes ? ` — ${esc(info.remote.notes)}` : ''
+        }`;
+        banner.classList.remove('hidden');
+      } else {
+        banner.classList.add('hidden');
+      }
+    }
+  }
+
+  async function checkForAppUpdates({ silent = false } = {}) {
+    const local = getInstalledAppInfo();
+    if (!navigator.onLine) {
+      state.updateInfo = { checkedAt: new Date().toISOString(), error: 'Hors-ligne' };
+      renderUpdateStatusBox();
+      if (!silent) showToast('Connexion Internet requise pour vérifier les mises à jour.', 'warn');
+      return state.updateInfo;
+    }
+
+    try {
+      const res = await fetch(`${REMOTE_VERSION_URL}?t=${Date.now()}`, { cache: 'no-store' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const remote = await res.json();
+
+      const remoteCode = Number(remote.versionCode) || 0;
+      const semverNewer = compareSemver(remote.version, local.version) > 0;
+      const codeNewer = remoteCode > local.versionCode;
+
+      let swWaiting = false;
+      if (!local.isAndroidApk && 'serviceWorker' in navigator) {
+        try {
+          const reg = await navigator.serviceWorker.getRegistration();
+          if (reg) {
+            await reg.update();
+            swWaiting = Boolean(reg.waiting);
+          }
+        } catch (e) {
+          // Ignore SW update check failure
+        }
+      }
+
+      const hasUpdate = Boolean(semverNewer || codeNewer || swWaiting);
+      state.updateInfo = {
+        checkedAt: new Date().toISOString(),
+        remote,
+        hasUpdate,
+        swWaiting
+      };
+      renderUpdateStatusBox();
+
+      if (!silent) {
+        showToast(
+          hasUpdate
+            ? `Mise à jour v${remote.version} disponible !`
+            : `Votre application est à jour (v${local.version}).`,
+          hasUpdate ? 'success' : 'info'
+        );
+      }
+      return state.updateInfo;
+    } catch (err) {
+      state.updateInfo = {
+        checkedAt: new Date().toISOString(),
+        error: err.message || 'Serveur inaccessible'
+      };
+      renderUpdateStatusBox();
+      if (!silent) showToast(`Erreur vérification mise à jour : ${err.message}`, 'error');
+      return state.updateInfo;
+    }
+  }
+
+  async function applyAppUpdate() {
+    const local = getInstalledAppInfo();
+    const info = state.updateInfo || (await checkForAppUpdates({ silent: false }));
+    const apkUrl = (info && info.remote && info.remote.apkUrl) || DEFAULT_APK_URL;
+    const versionLabel = (info && info.remote && info.remote.version) || local.version;
+
+    if (local.isAndroidApk) {
+      if (window.AndroidBridge && typeof window.AndroidBridge.downloadAndInstallApk === 'function') {
+        const wrap = document.getElementById('update-progress-wrap');
+        if (wrap) wrap.classList.remove('hidden');
+        window.AndroidBridge.downloadAndInstallApk(apkUrl, versionLabel);
+      } else {
+        window.open(apkUrl, '_blank', 'noopener');
+      }
+      return;
+    }
+
+    if ('serviceWorker' in navigator) {
+      try {
+        const reg = await navigator.serviceWorker.getRegistration();
+        if (reg) {
+          await reg.update();
+          if (reg.waiting) {
+            reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+            await new Promise((r) => setTimeout(r, 400));
+          }
+        }
+      } catch (e) {
+        // Continue avec rechargement
+      }
+    }
+    showToast('Mise à jour de l’application en cours…', 'info');
+    setTimeout(() => window.location.reload(), 300);
   }
 
   function switchProfileTab(tabName) {
@@ -2529,6 +2793,14 @@
         showToast(err.message, 'error');
       }
     });
+
+    document.getElementById('btn-check-updates').addEventListener('click', () => checkForAppUpdates({ silent: false }));
+    document.getElementById('btn-perform-update').addEventListener('click', applyAppUpdate);
+    document.getElementById('btn-apply-update-banner').addEventListener('click', applyAppUpdate);
+    document.getElementById('btn-dismiss-update-banner').addEventListener('click', () => {
+      state.updateBannerDismissed = true;
+      document.getElementById('update-available-banner').classList.add('hidden');
+    });
   }
 
   let deferredInstallPrompt = null;
@@ -2618,13 +2890,20 @@
     if (['dashboard', 'stock', 'distribution', 'practitioners', 'reports'].includes(hash)) {
       switchView(hash);
     }
+
+    setTimeout(() => {
+      if (navigator.onLine) {
+        checkForAppUpdates({ silent: true });
+      }
+    }, 2500);
   }
 
   // ==================== DÉMARRAGE ====================
 
   async function bootstrap() {
     try {
-      if ('serviceWorker' in navigator) {
+      setupAndroidBridge();
+      if ('serviceWorker' in navigator && !window.AndroidBridge) {
         navigator.serviceWorker.register('./sw.js').catch(() => {});
       }
       setupPWAInstall();

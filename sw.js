@@ -3,7 +3,7 @@
  * Gère le cache applicatif complet et la disponibilité hors-ligne des ressources critiques.
  */
 
-const CACHE_NAME = 'labopocket-pro-v1.0.9';
+const CACHE_NAME = 'labopocket-pro-v1.1.0';
 
 const LOCAL_ASSETS = [
   './',
@@ -63,6 +63,12 @@ self.addEventListener('activate', (event) => {
     )
   );
   self.clients.claim();
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener('fetch', (event) => {
