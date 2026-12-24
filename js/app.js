@@ -5,8 +5,8 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '1.1.0';
-  const APP_VERSION_CODE = 11;
+  const APP_VERSION = '1.2.0';
+  const APP_VERSION_CODE = 12;
   const REMOTE_VERSION_URL = 'https://bkhmondocteur.github.io/labopocket-pro/version.json';
   const DEFAULT_APK_URL = 'https://bkhmondocteur.github.io/labopocket-pro/downloads/LaboPocket-Pro.apk';
 
@@ -257,13 +257,17 @@
             : isReturn
             ? 'Retour / Périmé'
             : mov.praticienNomSnapshot || 'Praticien';
+          const isDelivery = mov.typeMouvement === 'REMISE_PRATICIEN';
           return `
             <div class="compact-item">
               <div class="compact-item-main">
                 <div class="compact-item-title">${esc(who)}</div>
                 <div class="compact-item-sub">${esc(mov.medicamentNomSnapshot)} • ${window.LaboReports.formatDateTime(mov.dateHeure)}</div>
               </div>
-              <span class="status-pill ${badgeClass}">${sign}${mov.quantite} bte(s)</span>
+              <div class="card-actions-row">
+                ${isDelivery ? `<button type="button" class="btn btn-outline btn-xs" data-transfer-mov="${esc(mov.id)}" title="Transmettre par NFC / QR Code">NFC/QR</button>` : ''}
+                <span class="status-pill ${badgeClass}">${sign}${mov.quantite} bte(s)</span>
+              </div>
             </div>`;
         })
         .join('');
@@ -1075,9 +1079,150 @@
       showToast(`Remise validée (${created.length} produit(s) enregistré(s) et stock décrémenté).`, 'success');
       await refreshAllData();
       switchView('dashboard');
+      if (created && created.length > 0) {
+        openRemiseTransferModal(created);
+      }
     } catch (err) {
       showToast(err.message, 'error');
     }
+  }
+
+  // ==================== TRANSFERT REMISE NFC & QR CODE -> DOCPOCKET MEDOC ====================
+
+  function buildRemiseTransferPayload(movements) {
+    const first = movements[0];
+    const activeLab = state.laboratories.find((l) => l.id === state.activeLabId);
+    const labName = (activeLab ? activeLab.nom : '') || state.activeLicense?.laboratoireNom || state.profile?.laboratoireNom || '';
+    const delegateName = state.activeLicense?.delegueNom || state.profile?.nomComplet || '';
+
+    const items = movements.map((mov) => {
+      const med = state.medications.find((m) => m.id === mov.medicamentId);
+      const nom = med ? med.nomCommercial : (mov.medicamentNomSnapshot || '').replace(/\s*\([^)]*\)\s*$/, '').trim();
+      const dosageStr = med ? [med.dosage, med.conditionnement].filter(Boolean).join(' — ') : mov.medicamentDosageSnapshot || '';
+      return {
+        n: nom,
+        d: med ? med.dci || '' : mov.medicamentDciSnapshot || '',
+        f: med ? med.formeGalenique || 'Comprimé' : 'Comprimé',
+        c: dosageStr,
+        l: mov.numeroLot || (med ? med.numeroLot : '') || '',
+        e: med ? med.datePeremption || '' : '',
+        b: med ? med.codeBarre || '' : '',
+        q: Number(mov.quantite) || 1
+      };
+    });
+
+    const data = {
+      v: 1,
+      id: first.id,
+      dt: first.dateHeure,
+      lab: labName,
+      del: delegateName,
+      items
+    };
+    return {
+      payloadStr: `LBP1:${JSON.stringify(data)}`,
+      data,
+      practitionerName: first.praticienNomSnapshot || 'Praticien'
+    };
+  }
+
+  function renderRemiseNfcBox(status, msg) {
+    const box = document.getElementById('remise-nfc-box');
+    if (!box) return;
+
+    if (!window.AndroidBridge || typeof window.AndroidBridge.startNfcRemiseTransfer !== 'function') {
+      box.innerHTML = `<strong>NFC (Téléphone ↔ Téléphone) :</strong> Disponible sur l'<strong>APK Android</strong>. Utilisez le QR Code ci-dessous pour scanner directement avec DocPocket Medoc.`;
+      return;
+    }
+
+    if (status === 'acked') {
+      box.innerHTML = `<strong style="color:var(--ok);">✓ ${esc(msg || 'Remise reçue par le médecin via NFC !')}</strong>`;
+    } else if (status === 'sending') {
+      box.innerHTML = `<strong style="color:var(--navy);">${esc(msg || 'Transfert NFC en cours…')}</strong>`;
+    } else if (status === 'disabled') {
+      box.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;">
+        <span style="color:var(--warn);font-weight:600;">${esc(msg)}</span>
+        <button type="button" class="btn btn-navy btn-xs" id="btn-enable-nfc-settings">Activer NFC</button>
+      </div>`;
+      const btn = document.getElementById('btn-enable-nfc-settings');
+      if (btn) btn.addEventListener('click', () => window.AndroidBridge.openNfcSettings());
+    } else if (status === 'unsupported') {
+      box.innerHTML = `<span style="color:var(--text-muted);">${esc(msg)} Utilisez le QR Code ci-dessous.</span>`;
+    } else {
+      box.innerHTML = `<strong style="color:var(--navy);">NFC actif :</strong> ${esc(msg || 'Approchez le téléphone du médecin (DocPocket Medoc).')}`;
+    }
+  }
+
+  function openRemiseTransferModal(movementsOrSingle) {
+    const list = Array.isArray(movementsOrSingle) ? movementsOrSingle : [movementsOrSingle];
+    if (!list.length || !list[0]) return;
+
+    // Regrouper automatiquement toutes les lignes d'une même visite (même dateHeure + praticienId)
+    const anchor = list[0];
+    const visitMovs = state.movements.filter(
+      (m) => m.typeMouvement === 'REMISE_PRATICIEN' && m.dateHeure === anchor.dateHeure && m.praticienId === anchor.praticienId
+    );
+    const group = visitMovs.length > 0 ? visitMovs : list;
+
+    const { payloadStr, data, practitionerName } = buildRemiseTransferPayload(group);
+    state.lastRemisePayload = payloadStr;
+
+    const totalBoxes = data.items.reduce((s, x) => s + (Number(x.q) || 0), 0);
+    document.getElementById('remise-transfer-summary').innerHTML = `
+      <strong>Bénéficiaire :</strong> ${esc(practitionerName)}<br>
+      <strong>Contenu :</strong> ${data.items.length} médicament(s) — <strong>${totalBoxes} boîte(s)</strong>
+    `;
+
+    const qrWrap = document.getElementById('remise-qr-container');
+    if (typeof window.qrcode === 'function') {
+      try {
+        window.qrcode.stringToBytes = window.qrcode.stringToBytesFuncs['UTF-8'];
+        const qr = window.qrcode(0, 'M');
+        qr.addData(payloadStr, 'Byte');
+        qr.make();
+        qrWrap.innerHTML = qr.createSvgTag({ cellSize: 5, margin: 3, scalable: true });
+      } catch (e) {
+        qrWrap.innerHTML = `<div class="empty-state-mini">QR trop volumineux (${payloadStr.length} car.). Utilisez NFC ou scindez la remise.</div>`;
+      }
+    } else {
+      qrWrap.innerHTML = `<div class="empty-state-mini">Générateur QR indisponible hors-ligne.</div>`;
+    }
+
+    document.getElementById('remise-transfer-items').innerHTML = data.items
+      .map(
+        (it) => `
+      <div class="compact-item">
+        <div class="compact-item-main">
+          <div class="compact-item-title">${esc(it.n)} ${it.c ? `(${esc(it.c)})` : ''}</div>
+          <div class="compact-item-sub">${esc([it.d, it.f, it.l ? `Lot ${it.l}` : '', it.e ? `Exp ${formatDateFR(it.e)}` : ''].filter(Boolean).join(' • '))}</div>
+        </div>
+        <span class="status-pill pill-gold">${it.q} bte(s)</span>
+      </div>`
+      )
+      .join('');
+
+    window.onAndroidNfcStatus = (status, msg) => {
+      renderRemiseNfcBox(status, msg);
+      if (status === 'acked') {
+        showToast(msg || 'Remise transmise par NFC au médecin !', 'success');
+      }
+    };
+
+    if (window.AndroidBridge && typeof window.AndroidBridge.startNfcRemiseTransfer === 'function') {
+      renderRemiseNfcBox('ready', 'Activation NFC en cours…');
+      window.AndroidBridge.startNfcRemiseTransfer(payloadStr);
+    } else {
+      renderRemiseNfcBox('web', '');
+    }
+
+    openModal('modal-remise-transfer');
+  }
+
+  function closeRemiseTransferModal() {
+    if (window.AndroidBridge && typeof window.AndroidBridge.stopNfcRemiseTransfer === 'function') {
+      window.AndroidBridge.stopNfcRemiseTransfer();
+    }
+    closeModal('modal-remise-transfer');
   }
 
   // ==================== VUE 5 : RAPPORTS & EXPORTS ====================
@@ -1159,7 +1304,7 @@
         .map(
           (r) => `
         <tr>
-          <td>${esc(window.LaboReports.formatDateTime(r.dateHeure))}</td>
+          <td>${esc(window.LaboReports.formatDateTime(r.dateHeure))}<br><button type="button" class="btn btn-outline btn-xs" style="margin-top:0.25rem;" data-transfer-mov="${esc(r.id)}">NFC / QR</button></td>
           <td><strong>${esc(r.medicamentNomSnapshot)}</strong><br><span class="compact-item-sub">Lot : ${esc(r.numeroLot || 'N/A')}</span></td>
           <td class="num-col">${r.quantite}</td>
           <td><strong>${esc(r.praticienNomSnapshot)}</strong></td>
@@ -2791,6 +2936,32 @@
         }
       } catch (err) {
         showToast(err.message, 'error');
+      }
+    });
+
+    document.getElementById('dash-recent-movements').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-transfer-mov]');
+      if (!btn) return;
+      const mov = state.movements.find((m) => m.id === btn.dataset.transferMov);
+      if (mov) openRemiseTransferModal(mov);
+    });
+
+    document.getElementById('report-table-body').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-transfer-mov]');
+      if (!btn) return;
+      const mov = state.movements.find((m) => m.id === btn.dataset.transferMov);
+      if (mov) openRemiseTransferModal(mov);
+    });
+
+    document.getElementById('btn-close-remise-transfer').addEventListener('click', closeRemiseTransferModal);
+    document.getElementById('btn-done-remise-transfer').addEventListener('click', closeRemiseTransferModal);
+    document.getElementById('btn-copy-remise-payload').addEventListener('click', async () => {
+      if (!state.lastRemisePayload) return;
+      try {
+        await navigator.clipboard.writeText(state.lastRemisePayload);
+        showToast('Code de remise copié.', 'success');
+      } catch (e) {
+        showToast('Copie non autorisée sur ce navigateur.', 'warn');
       }
     });
 

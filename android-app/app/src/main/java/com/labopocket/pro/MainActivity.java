@@ -3,11 +3,14 @@ package com.labopocket.pro;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.ComponentName;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.nfc.NfcAdapter;
+import android.nfc.cardemulation.CardEmulation;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
@@ -51,6 +54,7 @@ public class MainActivity extends Activity {
     private ValueCallback<Uri[]> filePathCallback;
     private PermissionRequest pendingPermissionRequest;
     private File pendingInstallApkFile;
+    private boolean nfcTransferActive = false;
     private long lastBackPressMs = 0L;
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
@@ -256,6 +260,32 @@ public class MainActivity extends Activity {
             pendingInstallApkFile = null;
             launchApkInstaller(apk);
         }
+        if (nfcTransferActive) {
+            setPreferredNfcService(true);
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (nfcTransferActive) {
+            setPreferredNfcService(false);
+        }
+    }
+
+    private void setPreferredNfcService(boolean enable) {
+        try {
+            NfcAdapter adapter = NfcAdapter.getDefaultAdapter(this);
+            if (adapter == null) return;
+            CardEmulation ce = CardEmulation.getInstance(adapter);
+            if (ce == null) return;
+            if (enable) {
+                ce.setPreferredService(this, new ComponentName(this, NfcRemiseService.class));
+            } else {
+                ce.unsetPreferredService(this);
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     @Override
@@ -297,6 +327,73 @@ public class MainActivity extends Activity {
     }
 
     public class AndroidBridge {
+
+        @JavascriptInterface
+        public String getNfcStatus() {
+            try {
+                NfcAdapter adapter = NfcAdapter.getDefaultAdapter(MainActivity.this);
+                boolean hasHce = getPackageManager().hasSystemFeature(PackageManager.FEATURE_NFC_HOST_CARD_EMULATION);
+                JSONObject obj = new JSONObject();
+                obj.put("supported", adapter != null);
+                obj.put("hceSupported", adapter != null && hasHce);
+                obj.put("enabled", adapter != null && adapter.isEnabled());
+                return obj.toString();
+            } catch (Exception e) {
+                return "{\"supported\":false,\"hceSupported\":false,\"enabled\":false}";
+            }
+        }
+
+        @JavascriptInterface
+        public void startNfcRemiseTransfer(String payload) {
+            runOnUiThread(() -> {
+                NfcAdapter adapter = NfcAdapter.getDefaultAdapter(MainActivity.this);
+                if (adapter == null) {
+                    evalJs("window.onAndroidNfcStatus && window.onAndroidNfcStatus('unsupported', 'Cet appareil ne possède pas de puce NFC.');");
+                    return;
+                }
+                if (!adapter.isEnabled()) {
+                    evalJs("window.onAndroidNfcStatus && window.onAndroidNfcStatus('disabled', 'NFC désactivé — activez-le pour transmettre sans contact.');");
+                    return;
+                }
+                nfcTransferActive = true;
+                NfcRemiseService.setActivePayload(payload, new NfcRemiseService.TransferListener() {
+                    @Override
+                    public void onReaderConnected(int totalBytes) {
+                        evalJs("window.onAndroidNfcStatus && window.onAndroidNfcStatus('sending', 'Connexion avec DocPocket Medoc détectée…');");
+                    }
+
+                    @Override
+                    public void onTransferAcked() {
+                        evalJs("window.onAndroidNfcStatus && window.onAndroidNfcStatus('acked', 'Remise reçue et confirmée par le médecin via NFC !');");
+                    }
+                });
+                setPreferredNfcService(true);
+                evalJs("window.onAndroidNfcStatus && window.onAndroidNfcStatus('ready', 'NFC prêt — Approchez le téléphone du médecin (DocPocket Medoc).');");
+            });
+        }
+
+        @JavascriptInterface
+        public void stopNfcRemiseTransfer() {
+            runOnUiThread(() -> {
+                nfcTransferActive = false;
+                setPreferredNfcService(false);
+                NfcRemiseService.clearActivePayload();
+            });
+        }
+
+        @JavascriptInterface
+        public void openNfcSettings() {
+            runOnUiThread(() -> {
+                try {
+                    startActivity(new Intent(Settings.ACTION_NFC_SETTINGS));
+                } catch (Exception e) {
+                    try {
+                        startActivity(new Intent(Settings.ACTION_WIRELESS_SETTINGS));
+                    } catch (Exception ignored) {
+                    }
+                }
+            });
+        }
 
         @JavascriptInterface
         public String getAppInfo() {

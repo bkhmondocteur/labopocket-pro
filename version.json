@@ -1,9 +1,9 @@
 {
   "app": "LaboPocket Pro",
-  "version": "1.1.0",
-  "versionCode": 11,
+  "version": "1.2.0",
+  "versionCode": 12,
   "buildDate": "2026-12-24",
   "apkUrl": "https://bkhmondocteur.github.io/labopocket-pro/downloads/LaboPocket-Pro.apk",
   "repoUrl": "https://github.com/bkhmondocteur/labopocket-pro",
-  "notes": "Version Android APK avec scanner caméra natif, exports locaux PDF/Excel, mise à jour directe depuis l'application et cloisonnement strict par laboratoire et délégué."
+  "notes": "Ajout du transfert instantané NFC (HCE) et QR Code de remise vers DocPocket Medoc pour réception directe dans le stock du médecin."
 }

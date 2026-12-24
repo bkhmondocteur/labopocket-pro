@@ -26,6 +26,7 @@
   <script defer src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 
   <!-- Modules Applicatifs LaboPocket Pro -->
+  <script defer src="./js/vendor/qrcode.min.js"></script>
   <script defer src="./js/license.js"></script>
   <script defer src="./js/db.js"></script>
   <script defer src="./js/scanner.js"></script>
@@ -1177,6 +1178,37 @@
     <option value="Suppositoire"></option>
     <option value="Gouttes"></option>
   </datalist>
+
+  <!-- Modal 6 : Transmission NFC & QR Code vers DocPocket Medoc -->
+  <div class="modal-backdrop hidden" id="modal-remise-transfer" role="dialog" aria-modal="true" aria-labelledby="modal-remise-transfer-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="modal-remise-transfer-title">Transmettre au Médecin (NFC / QR)</h3>
+        <button type="button" class="modal-close" id="btn-close-remise-transfer" aria-label="Fermer">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div id="remise-transfer-summary" class="info-box"></div>
+
+        <div id="remise-nfc-box" class="cloud-status-box"></div>
+
+        <div style="text-align:center;background:#FFFFFF;border:1px solid var(--border);border-radius:12px;padding:0.85rem;">
+          <div style="font-size:0.82rem;font-weight:700;color:var(--navy);margin-bottom:0.45rem;">
+            QR Code de transfert vers DocPocket Medoc
+          </div>
+          <div id="remise-qr-container" style="max-width:250px;margin:0 auto;"></div>
+          <div style="font-size:0.75rem;color:var(--text-muted);margin-top:0.4rem;">
+            Le médecin scanne ce QR Code avec DocPocket Medoc ou approche son téléphone en NFC.
+          </div>
+        </div>
+
+        <div id="remise-transfer-items" class="compact-list" style="max-height:150px;overflow-y:auto;"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline btn-sm" id="btn-copy-remise-payload">Copier code</button>
+        <button type="button" class="btn btn-gold" id="btn-done-remise-transfer">Terminer</button>
+      </div>
+    </div>
+  </div>
 
   <!-- Conteneur de Toasts -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>

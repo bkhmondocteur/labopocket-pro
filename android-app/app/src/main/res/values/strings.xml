@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">LaboPocket Pro</string>
+    <string name="nfc_service_desc">Transmission NFC des échantillons vers DocPocket Medoc</string>
+    <string name="nfc_aid_desc">Protocole LaboPocket Remise</string>
 </resources>
