@@ -3,7 +3,7 @@
  * Gère le cache applicatif complet et la disponibilité hors-ligne des ressources critiques.
  */
 
-const CACHE_NAME = 'labopocket-pro-v1.2.0';
+const CACHE_NAME = 'labopocket-pro-v1.3.0';
 
 const LOCAL_ASSETS = [
   './',
@@ -12,6 +12,8 @@ const LOCAL_ASSETS = [
   './version.json',
   './css/style.css',
   './js/vendor/qrcode.min.js',
+  './js/vendor/jspdf.umd.min.js',
+  './js/vendor/jspdf.plugin.autotable.min.js',
   './js/license.js',
   './js/db.js',
   './js/scanner.js',
@@ -25,8 +27,6 @@ const LOCAL_ASSETS = [
 ];
 
 const CDN_ASSETS = [
-  'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js',
-  'https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js',
   'https://cdn.sheetjs.com/xlsx-0.20.2/package/dist/xlsx.full.min.js',
   'https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js'
 ];

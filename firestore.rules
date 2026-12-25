@@ -4,10 +4,13 @@ rules_version = '2';
 // LaboPocket Pro — Cloud Firestore Security Rules (v2)
 // ===============================================================
 //
-// Path hierarchy (matches js/db.js flushSyncQueue):
-//   /laboratoires/{laboratoireId}/delegues/{delegueId}/{storeName}/{docId}
+// Path hierarchies (matches js/db.js pullSharedLabCatalog & flushSyncQueue):
+//   1. Shared Laboratory Medication Catalog:
+//      /laboratoires/{laboratoireId}/medicaments_communs/{docId}
+//   2. Per-Delegate Isolated Subtree:
+//      /laboratoires/{laboratoireId}/delegues/{delegueId}/{storeName}/{docId}
 //
-// Allowed subcollections (storeName):
+// Allowed per-delegate subcollections (storeName):
 //   1. profil_delegue
 //   2. laboratoires
 //   3. referentiel_medicaments
@@ -19,7 +22,28 @@ rules_version = '2';
 // Assumed Data Model
 // ===============================================================
 //
-// Common Sync & Tenant Fields (present on synced documents):
+// Collection: medicaments_communs (Shared Laboratory Catalog)
+// Path: /laboratoires/{laboratoireId}/medicaments_communs/{docId}
+// Document ID: {docId} (e.g. "refmed_...")
+// Fields:
+//   - id: string (required, immutable, 1..128 chars, must match docId)
+//   - laboId: string (required, 1..128 chars)
+//   - laboratoireId: string (required, immutable, 1..128 chars, must match {laboratoireId})
+//   - nomCommercial: string (required, 1..200 chars)
+//   - dci: string (optional, 0..200 chars)
+//   - dosage: string (optional, 0..100 chars)
+//   - formeGalenique: string (optional, 0..100 chars)
+//   - conditionnement: string (optional, 0..100 chars)
+//   - codeBarre: string (optional, 0..128 chars)
+//   - normalizedBarcode: string (optional, 0..128 chars)
+//   - seuilAlerteStock: number (optional, >= 0 && <= 1000000)
+//   - createdByUid: string (required on create, 1..128 chars, must match request.auth.uid; optional/immutable on update if present)
+//   - createdByName: string (optional, 0..150 chars)
+//   - updatedAt: string (optional, 0..64 chars, ISO 8601 client timestamp)
+//   - syncedAt: string (optional, 0..64 chars, ISO 8601 sync timestamp)
+// STRICTLY FORBIDDEN fields: quantite, quantiteStockActuel, numeroLot, datePeremption
+//
+// Common Sync & Tenant Fields (present on per-delegate synced documents):
 //   - id: string (required, immutable, 1..128 chars, must match docId)
 //   - delegueId: string (required, immutable, 1..128 chars, must match {delegueId} & request.auth.uid)
 //   - laboratoireId: string (required, immutable, 1..128 chars, must match {laboratoireId})
@@ -224,6 +248,59 @@ service cloud.firestore {
     // Domain Validators (Invoked on BOTH create and update)
     // ---------------------------------------------------------------
 
+    // Shared Laboratory Medication Catalog Validator
+    // Strictly rejects personal stock/lot/expiry fields (quantite, quantiteStockActuel, numeroLot, datePeremption)
+    function isValidSharedMedicament(data, laboratoireId, docId) {
+      return isAuthenticated() &&
+             isNonEmptyPathId(laboratoireId) &&
+             isNonEmptyPathId(docId) &&
+             hasRequiredFields(data, ['id', 'laboId', 'laboratoireId', 'nomCommercial']) &&
+             hasOnlyAllowedFields(data, [
+               'id', 'laboId', 'laboratoireId', 'nomCommercial',
+               'dci', 'dosage', 'formeGalenique', 'conditionnement',
+               'codeBarre', 'normalizedBarcode', 'seuilAlerteStock',
+               'createdByUid', 'createdByName', 'updatedAt', 'syncedAt'
+             ]) &&
+             isValidString(data, 'id', 1, 128) &&
+             data.id == docId &&
+             isValidString(data, 'laboId', 1, 128) &&
+             isValidString(data, 'laboratoireId', 1, 128) &&
+             data.laboratoireId == laboratoireId &&
+             isValidString(data, 'nomCommercial', 1, 200) &&
+             isValidOptionalString(data, 'dci', 0, 200) &&
+             isValidOptionalString(data, 'dosage', 0, 100) &&
+             isValidOptionalString(data, 'formeGalenique', 0, 100) &&
+             isValidOptionalString(data, 'conditionnement', 0, 100) &&
+             isValidOptionalString(data, 'codeBarre', 0, 128) &&
+             isValidOptionalString(data, 'normalizedBarcode', 0, 128) &&
+             isValidOptionalNumberRange(data, 'seuilAlerteStock', 0, 1000000) &&
+             isValidOptionalString(data, 'createdByUid', 1, 128) &&
+             isValidOptionalString(data, 'createdByName', 0, 150) &&
+             isValidOptionalString(data, 'updatedAt', 0, 64) &&
+             isValidOptionalString(data, 'syncedAt', 0, 64);
+    }
+
+    function isSharedCreatorValidOnCreate(data) {
+      return isValidString(data, 'createdByUid', 1, 128) &&
+             data.createdByUid == request.auth.uid;
+    }
+
+    function isSharedCatalogImmutableValid(laboratoireId, docId) {
+      return resource != null &&
+             (!('id' in resource.data) || resource.data.id == docId) &&
+             (!('laboratoireId' in resource.data) || resource.data.laboratoireId == laboratoireId) &&
+             request.resource.data.id == docId &&
+             request.resource.data.laboratoireId == laboratoireId &&
+             (
+               !('createdByUid' in resource.data)
+                 ? (!('createdByUid' in request.resource.data) ||
+                    (isValidString(request.resource.data, 'createdByUid', 1, 128) &&
+                     request.resource.data.createdByUid == request.auth.uid))
+                 : ('createdByUid' in request.resource.data &&
+                    request.resource.data.createdByUid == resource.data.createdByUid)
+             );
+    }
+
     function isValidProfilDelegue(data, laboratoireId, delegueId, docId) {
       return hasValidTenantContext(data, laboratoireId, delegueId, docId) &&
              hasRequiredFields(data, ['id', 'delegueId', 'laboratoireId', 'nomComplet']) &&
@@ -353,6 +430,23 @@ service cloud.firestore {
              isValidOptionalNullableString(data, 'praticienSpecialiteSnapshot', 0, 120) &&
              isValidOptionalNullableString(data, 'praticienLieuExerciceSnapshot', 0, 200) &&
              isValidOptionalString(data, 'commentaire', 0, 1000);
+    }
+
+    // ---------------------------------------------------------------
+    // Shared Laboratory Medication Catalog (Authenticated Delegates)
+    // ---------------------------------------------------------------
+
+    match /laboratoires/{laboratoireId}/medicaments_communs/{docId} {
+      allow read: if isAuthenticated() && isNonEmptyPathId(laboratoireId);
+      allow create: if isValidSharedMedicament(request.resource.data, laboratoireId, docId) &&
+                       isSharedCreatorValidOnCreate(request.resource.data);
+      allow update: if isValidSharedMedicament(request.resource.data, laboratoireId, docId) &&
+                       isSharedCatalogImmutableValid(laboratoireId, docId);
+      allow delete: if isAuthenticated() &&
+                       isNonEmptyPathId(laboratoireId) &&
+                       isNonEmptyPathId(docId) &&
+                       resource != null &&
+                       (!('laboratoireId' in resource.data) || resource.data.laboratoireId == laboratoireId);
     }
 
     // ---------------------------------------------------------------

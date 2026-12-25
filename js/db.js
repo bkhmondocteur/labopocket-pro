@@ -46,6 +46,7 @@ class LaboDB {
     this.currentUser = null;
     this.laboratoireId = '';
     this.syncListeners = [];
+    this.duplicateListeners = [];
     this.isSyncing = false;
     this._listenersBound = false;
   }
@@ -55,11 +56,32 @@ class LaboDB {
     this._listenersBound = true;
     window.addEventListener('online', () => {
       this._notifySyncChange();
-      this.flushSyncQueue();
+      this.syncSharedAndQueue();
     });
     window.addEventListener('offline', () => {
       this._notifySyncChange();
     });
+  }
+
+  normalizeBarcode(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    // Extraction GTIN-14 si DataMatrix GS1 (01)...
+    const gs1Bracket = s.match(/\(01\)\s*(\d{8,14})/);
+    if (gs1Bracket) return gs1Bracket[1].replace(/^0+(?=\d{8,13}$)/, '');
+    const gs1Plain = s.match(/^01(\d{14})(?:17|10|21|$)/);
+    if (gs1Plain) return gs1Plain[1].replace(/^0+(?=\d{8,13}$)/, '');
+    return s.replace(/\s+/g, '').toUpperCase();
+  }
+
+  onDuplicateConflicts(callback) {
+    this.duplicateListeners.push(callback);
+  }
+
+  _notifyDuplicateConflicts(conflicts) {
+    if (Array.isArray(conflicts) && conflicts.length > 0) {
+      this.duplicateListeners.forEach((cb) => cb(conflicts));
+    }
   }
 
   /**
@@ -815,15 +837,53 @@ class LaboDB {
     return filtered.sort((a, b) => (a.nomCommercial || '').localeCompare(b.nomCommercial || '', 'fr'));
   }
 
-  async saveLabCatalogItem(item, { syncToStock = true } = {}) {
+  async findCatalogDuplicatesByBarcode(code, laboId = null) {
+    const norm = this.normalizeBarcode(code);
+    if (!norm) return [];
+    const targetLabId = laboId || (await this.getActiveLaboratoryId());
+    const catalog = await this.getLabCatalog(targetLabId || null);
+    return catalog.filter((item) => {
+      const itemNorm = this.normalizeBarcode(item.normalizedBarcode || item.codeBarre);
+      return itemNorm && itemNorm === norm;
+    });
+  }
+
+  async getAllDuplicateBarcodeGroups(laboId = null) {
+    const targetLabId = laboId || (await this.getActiveLaboratoryId());
+    const catalog = await this.getLabCatalog(targetLabId || null);
+    const byCode = new Map();
+    for (const item of catalog) {
+      const norm = this.normalizeBarcode(item.normalizedBarcode || item.codeBarre);
+      if (!norm) continue;
+      if (!byCode.has(norm)) byCode.set(norm, []);
+      byCode.get(norm).push(item);
+    }
+    const conflicts = [];
+    for (const [normCode, items] of byCode.entries()) {
+      if (items.length >= 2) {
+        // Prioriser la fiche serveur ou la plus ancienne en premier
+        const sorted = [...items].sort((a, b) => {
+          const aSrv = a._fromServer ? 0 : 1;
+          const bSrv = b._fromServer ? 0 : 1;
+          if (aSrv !== bSrv) return aSrv - bSrv;
+          return new Date(a.updatedAt || 0) - new Date(b.updatedAt || 0);
+        });
+        conflicts.push({ normalizedBarcode: normCode, items: sorted });
+      }
+    }
+    return conflicts;
+  }
+
+  async saveLabCatalogItem(item, { syncToStock = true, syncRemote = true } = {}) {
     if (!item.laboId) throw new Error('Laboratoire non sélectionné.');
     const cleanName = (item.nomCommercial || '').trim();
     if (!cleanName) throw new Error('Le nom du médicament est requis.');
 
-    const hasExplicitQty = item.quantite !== undefined && item.quantite !== null && String(item.quantite).trim() !== '';
-    const parsedQty = hasExplicitQty ? Math.max(0, Math.floor(Number(item.quantite)) || 0) : null;
+    const barcode = (item.codeBarre || '').trim();
+    const normBarcode = this.normalizeBarcode(barcode);
 
-    const record = {
+    // Base commune du laboratoire : STRICTEMENT sans quantite, numeroLot ni datePeremption
+    const sharedRecord = {
       id: item.id || this.generateId('refmed'),
       laboId: item.laboId,
       nomCommercial: cleanName,
@@ -831,31 +891,49 @@ class LaboDB {
       dosage: (item.dosage || '').trim(),
       formeGalenique: (item.formeGalenique || 'Comprimé').trim(),
       conditionnement: (item.conditionnement || '').trim(),
-      datePeremption: (item.datePeremption || '').trim(),
-      numeroLot: (item.numeroLot || '').trim(),
-      codeBarre: (item.codeBarre || '').trim(),
-      quantite: parsedQty,
-      seuilAlerteStock: Math.max(1, Number(item.seuilAlerteStock) || 10)
+      codeBarre: barcode,
+      normalizedBarcode: normBarcode,
+      seuilAlerteStock: Math.max(1, Number(item.seuilAlerteStock) || 10),
+      createdByUid: item.createdByUid || (this.currentUser ? this.currentUser.uid : ''),
+      createdByName: item.createdByName || this.activeLicense?.delegueNom || '',
+      tenantId: this.tenantId,
+      updatedAt: item.updatedAt || new Date().toISOString()
     };
-    await this._putLocal(STORES.LAB_CATALOG, record);
+
+    await this._putLocal(STORES.LAB_CATALOG, sharedRecord);
+    if (syncRemote) {
+      await this._enqueueSync(STORES.LAB_CATALOG, 'upsert', sharedRecord.id, sharedRecord);
+      this.flushSyncQueue();
+    }
 
     if (syncToStock) {
-      await this._syncLabItemToStock(record);
+      const hasExplicitQty = item.quantite !== undefined && item.quantite !== null && String(item.quantite).trim() !== '';
+      const parsedQty = hasExplicitQty ? Math.max(0, Math.floor(Number(item.quantite)) || 0) : null;
+      await this._syncLabItemToStock(sharedRecord, {
+        quantite: parsedQty,
+        numeroLot: (item.numeroLot || '').trim(),
+        datePeremption: (item.datePeremption || '').trim()
+      });
     }
-    return record;
+    return sharedRecord;
   }
 
-  async _syncLabItemToStock(refRecord) {
+  async _syncLabItemToStock(refRecord, personalLot = null) {
     const lab = await this.getById(STORES.LABS, refRecord.laboId);
     const allMeds = await this.getAll(STORES.MEDICATIONS);
-    const refLot = (refRecord.numeroLot || '').toLowerCase();
+    const lotData = personalLot || {};
+    const refLot = (lotData.numeroLot || '').trim().toLowerCase();
+    const refExpiry = (lotData.datePeremption || '').trim();
     const refCode = (refRecord.codeBarre || '').trim();
     const refName = (refRecord.nomCommercial || '').toLowerCase();
 
     const match = allMeds.find((m) => {
-      if (m.refId && m.refId === refRecord.id) return true;
       if ((m.laboId || '') !== refRecord.laboId) return false;
-      const mLot = (m.numeroLot || '').toLowerCase();
+      const mLot = (m.numeroLot || '').trim().toLowerCase();
+      if (m.refId && m.refId === refRecord.id) {
+        if (!refLot && !mLot) return true;
+        return mLot === refLot;
+      }
       if (refLot) {
         return mLot === refLot && ((refCode && m.codeBarre === refCode) || (m.nomCommercial || '').toLowerCase() === refName);
       }
@@ -863,8 +941,8 @@ class LaboDB {
     });
 
     const targetQty =
-      refRecord.quantite !== null && refRecord.quantite !== undefined
-        ? refRecord.quantite
+      lotData.quantite !== null && lotData.quantite !== undefined
+        ? lotData.quantite
         : match
         ? match.quantiteStockActuel
         : 0;
@@ -880,8 +958,8 @@ class LaboDB {
       dosage: refRecord.dosage,
       formeGalenique: refRecord.formeGalenique,
       conditionnement: refRecord.conditionnement,
-      datePeremption: refRecord.datePeremption || match?.datePeremption || '',
-      numeroLot: refRecord.numeroLot || match?.numeroLot || '',
+      datePeremption: refExpiry || match?.datePeremption || '',
+      numeroLot: (lotData.numeroLot || '').trim() || match?.numeroLot || '',
       codeBarre: refRecord.codeBarre || match?.codeBarre || '',
       seuilAlerteStock: refRecord.seuilAlerteStock,
       quantiteStockActuel: targetQty
@@ -907,12 +985,59 @@ class LaboDB {
         praticienLieuExerciceSnapshot: null,
         commentaire: `Dotation initiale (${lab ? lab.nom : 'Catalogue laboratoire'})`
       });
+      this._triggerAutoBackupIfEnabled();
     }
     return savedMed;
   }
 
   async deleteLabCatalogItem(id) {
+    const existing = await this.getById(STORES.LAB_CATALOG, id);
     await this._deleteLocal(STORES.LAB_CATALOG, id);
+    if (existing) {
+      await this._enqueueSync(STORES.LAB_CATALOG, 'delete', id, { id, laboId: existing.laboId });
+      this.flushSyncQueue();
+    }
+  }
+
+  async mergeCatalogDuplicates({ keepId, removeId, mergedFields = {} }) {
+    const keepDoc = await this.getById(STORES.LAB_CATALOG, keepId);
+    const removeDoc = await this.getById(STORES.LAB_CATALOG, removeId);
+    if (!keepDoc || !removeDoc) {
+      throw new Error('Fiche à fusionner introuvable.');
+    }
+
+    const updatedKeep = await this.saveLabCatalogItem(
+      {
+        ...keepDoc,
+        nomCommercial: mergedFields.nomCommercial || keepDoc.nomCommercial || removeDoc.nomCommercial,
+        dci: mergedFields.dci ?? (keepDoc.dci || removeDoc.dci || ''),
+        dosage: mergedFields.dosage ?? (keepDoc.dosage || removeDoc.dosage || ''),
+        formeGalenique: mergedFields.formeGalenique || keepDoc.formeGalenique || removeDoc.formeGalenique || 'Comprimé',
+        conditionnement: mergedFields.conditionnement ?? (keepDoc.conditionnement || removeDoc.conditionnement || ''),
+        codeBarre: mergedFields.codeBarre || keepDoc.codeBarre || removeDoc.codeBarre || ''
+      },
+      { syncToStock: false, syncRemote: true }
+    );
+
+    // Réattacher tous les stocks personnels pointant vers removeId vers keepId
+    const allMeds = await this.getAll(STORES.MEDICATIONS);
+    for (const med of allMeds) {
+      if (med.refId === removeId || (updatedKeep.normalizedBarcode && this.normalizeBarcode(med.codeBarre) === updatedKeep.normalizedBarcode)) {
+        await this.saveMedication({
+          ...med,
+          refId: keepId,
+          nomCommercial: updatedKeep.nomCommercial,
+          dci: updatedKeep.dci,
+          dosage: updatedKeep.dosage,
+          formeGalenique: updatedKeep.formeGalenique,
+          conditionnement: updatedKeep.conditionnement,
+          codeBarre: updatedKeep.codeBarre || med.codeBarre
+        });
+      }
+    }
+
+    await this.deleteLabCatalogItem(removeId);
+    return updatedKeep;
   }
 
   async importLabCatalogItems(laboId, rows, { replace = false } = {}) {
@@ -920,7 +1045,7 @@ class LaboDB {
     if (replace) {
       const existing = await this.getLabCatalog(laboId);
       for (const ex of existing) {
-        await this._deleteLocal(STORES.LAB_CATALOG, ex.id);
+        await this.deleteLabCatalogItem(ex.id);
       }
       const allMeds = await this.getAll(STORES.MEDICATIONS);
       for (const med of allMeds) {
@@ -939,24 +1064,22 @@ class LaboDB {
       if (!nom) continue;
       const dosage = (raw.dosage || '').trim();
       const barcode = (raw.codeBarre || '').trim();
-      const lot = (raw.numeroLot || '').trim();
+      const normCode = this.normalizeBarcode(barcode);
 
+      // Correspondance catalogue uniquement sur codeBarre normalisé ou (nom + dosage) — jamais sur le lot !
       const match = current.find((c) => {
-        const cLot = (c.numeroLot || '').trim();
-        if (lot || cLot) {
-          return (
-            cLot.toLowerCase() === lot.toLowerCase() &&
-            ((barcode && c.codeBarre === barcode) || c.nomCommercial.toLowerCase() === nom.toLowerCase())
-          );
-        }
-        return (
-          (barcode && c.codeBarre && c.codeBarre === barcode) ||
-          (c.nomCommercial.toLowerCase() === nom.toLowerCase() && (c.dosage || '').toLowerCase() === dosage.toLowerCase())
-        );
+        const cNorm = this.normalizeBarcode(c.normalizedBarcode || c.codeBarre);
+        if (normCode && cNorm && cNorm === normCode) return true;
+        return c.nomCommercial.toLowerCase() === nom.toLowerCase() && (c.dosage || '').toLowerCase() === dosage.toLowerCase();
       });
 
       if (match) {
-        await this.saveLabCatalogItem({ ...match, ...raw, id: match.id, laboId });
+        // Ne pas écraser la fiche partagée si elle existe déjà par code à barre, mais ajouter/mettre à jour le lot personnel
+        await this._syncLabItemToStock(match, {
+          quantite: raw.quantite,
+          numeroLot: raw.numeroLot || '',
+          datePeremption: raw.datePeremption || ''
+        });
         updated += 1;
       } else {
         const created = await this.saveLabCatalogItem({ ...raw, laboId });
@@ -1042,8 +1165,21 @@ class LaboDB {
 
   // ==================== SAUVEGARDE LOCALE (DOSSIER) & RESTAURATION ====================
 
+  _isNativeBackupSupported() {
+    return Boolean(
+      typeof window !== 'undefined' &&
+        window.AndroidBridge &&
+        typeof window.AndroidBridge.isNativeBackupFolderSupported === 'function' &&
+        window.AndroidBridge.isNativeBackupFolderSupported()
+    );
+  }
+
+  _getNativeTenantKey() {
+    return this.tenantId || 'default';
+  }
+
   isDirectoryPickerSupported() {
-    return typeof window !== 'undefined' && typeof window.showDirectoryPicker === 'function';
+    return this._isNativeBackupSupported() || (typeof window !== 'undefined' && typeof window.showDirectoryPicker === 'function');
   }
 
   async isAutoBackupEnabled() {
@@ -1055,17 +1191,48 @@ class LaboDB {
     await this._putLocal(STORES.META, { key: 'auto_backup_enabled', value: Boolean(enabled) });
   }
 
+  async needsFirstBackupFolderPrompt() {
+    const seen = await this.getById(STORES.META, 'backup_prompt_seen');
+    if (seen && seen.value) return false;
+    const st = await this.getBackupDirectoryStatus();
+    if (st.configured) {
+      await this._putLocal(STORES.META, { key: 'backup_prompt_seen', value: true });
+      return false;
+    }
+    return true;
+  }
+
+  async markBackupPromptSeen() {
+    await this._putLocal(STORES.META, { key: 'backup_prompt_seen', value: true });
+  }
+
   _triggerAutoBackupIfEnabled() {
     this.isAutoBackupEnabled().then((enabled) => {
       if (enabled) {
-        this.runLocalBackup({ auto: true }).catch(() => {});
+        this.runLocalBackup({ auto: true, maxBackups: 5 }).catch(() => {});
       }
     });
   }
 
   async chooseBackupDirectory() {
-    if (!this.isDirectoryPickerSupported()) {
-      throw new Error('La sélection directe de dossier est supportée sur Chrome / Edge (Bureau & Android récent). Utilisez les sauvegardes locales intégrées ou l’export JSON ci-dessous.');
+    if (this._isNativeBackupSupported()) {
+      const tenantKey = this._getNativeTenantKey();
+      const picked = await new Promise((resolve, reject) => {
+        window.onAndroidBackupDirSelected = (ok, dirName, errMsg) => {
+          window.onAndroidBackupDirSelected = null;
+          if (!ok) return reject(new Error(errMsg || 'Sélection annulée.'));
+          resolve({ dirName: dirName || 'Dossier sélectionné' });
+        };
+        window.AndroidBridge.chooseNativeBackupFolder(tenantKey);
+      });
+      await this.setAutoBackupEnabled(true);
+      await this.markBackupPromptSeen();
+      const res = await this.runLocalBackup({ auto: false, maxBackups: 5 });
+      return { dirName: picked.dirName, ...res };
+    }
+
+    if (typeof window === 'undefined' || typeof window.showDirectoryPicker !== 'function') {
+      throw new Error('La sélection directe de dossier est supportée sur l’APK Android, Chrome et Edge.');
     }
     const handle = await window.showDirectoryPicker({ mode: 'readwrite' });
     await this._putLocal(STORES.META, {
@@ -1074,15 +1241,35 @@ class LaboDB {
       dirName: handle.name,
       selectedAt: new Date().toISOString()
     });
-    const res = await this.runLocalBackup({ auto: false });
+    await this.setAutoBackupEnabled(true);
+    await this.markBackupPromptSeen();
+    const res = await this.runLocalBackup({ auto: false, maxBackups: 5 });
     return { dirName: handle.name, ...res };
   }
 
   async clearBackupDirectory() {
+    if (this._isNativeBackupSupported()) {
+      window.AndroidBridge.clearNativeBackupFolder(this._getNativeTenantKey());
+    }
     await this._deleteLocal(STORES.META, 'backup_dir_handle');
   }
 
   async getBackupDirectoryStatus() {
+    if (this._isNativeBackupSupported()) {
+      try {
+        const info = JSON.parse(window.AndroidBridge.getNativeBackupFolderInfo(this._getNativeTenantKey()));
+        return {
+          configured: Boolean(info.configured),
+          dirName: info.dirName || null,
+          permission: info.configured ? 'granted' : 'none',
+          supported: true,
+          nativeSaf: true
+        };
+      } catch (e) {
+        return { configured: false, dirName: null, permission: 'none', supported: true, nativeSaf: true };
+      }
+    }
+
     const entry = await this.getById(STORES.META, 'backup_dir_handle');
     if (!entry || !entry.value) {
       return { configured: false, dirName: null, permission: 'none', supported: this.isDirectoryPickerSupported() };
@@ -1107,6 +1294,7 @@ class LaboDB {
 
   async requestBackupDirectoryPermission() {
     const st = await this.getBackupDirectoryStatus();
+    if (st.nativeSaf) return st.configured;
     if (!st.configured || !st.handle) return false;
     if (st.permission === 'granted') return true;
     const res = await st.handle.requestPermission({ mode: 'readwrite' });
@@ -1185,7 +1373,24 @@ class LaboDB {
     let folderError = null;
     const dirStatus = await this.getBackupDirectoryStatus();
 
-    if (dirStatus.configured && dirStatus.handle) {
+    if (dirStatus.nativeSaf && dirStatus.configured) {
+      try {
+        const resRaw = window.AndroidBridge.writeNativeBackupFile(
+          this._getNativeTenantKey(),
+          filename,
+          jsonContent,
+          maxBackups
+        );
+        const parsed = JSON.parse(resRaw || '{}');
+        if (parsed.ok) {
+          writtenToFolder = true;
+        } else {
+          folderError = parsed.error || 'Échec écriture dossier Android.';
+        }
+      } catch (err) {
+        folderError = err.message;
+      }
+    } else if (dirStatus.configured && dirStatus.handle) {
       try {
         let perm = dirStatus.permission;
         if (!auto && perm !== 'granted') {
@@ -1225,12 +1430,27 @@ class LaboDB {
 
     const folderFiles = [];
     const dirStatus = await this.getBackupDirectoryStatus();
-    if (dirStatus.configured && dirStatus.handle && dirStatus.permission === 'granted') {
+    if (dirStatus.nativeSaf && dirStatus.configured) {
+      try {
+        const list = JSON.parse(window.AndroidBridge.listNativeBackupFiles(this._getNativeTenantKey()) || '[]');
+        list.forEach((f) => {
+          folderFiles.push({
+            id: f.docId,
+            name: f.name,
+            sizeBytes: Number(f.sizeBytes) || 0,
+            lastModified: f.lastModified ? new Date(f.lastModified).toISOString() : new Date().toISOString()
+          });
+        });
+      } catch (e) {
+        // Ignore si dossier inaccessible
+      }
+    } else if (dirStatus.configured && dirStatus.handle && dirStatus.permission === 'granted') {
       try {
         for await (const [name, handle] of dirStatus.handle.entries()) {
           if (handle.kind === 'file' && name.endsWith('.json')) {
             const f = await handle.getFile();
             folderFiles.push({
+              id: name,
               name,
               sizeBytes: f.size,
               lastModified: new Date(f.lastModified).toISOString()
@@ -1246,8 +1466,14 @@ class LaboDB {
     return { internal, folderFiles, dirStatus };
   }
 
-  async restoreFromFolderFile(filename) {
+  async restoreFromFolderFile(idOrFilename) {
     const dirStatus = await this.getBackupDirectoryStatus();
+    if (dirStatus.nativeSaf) {
+      if (!dirStatus.configured) throw new Error('Aucun dossier de sauvegarde configuré.');
+      const text = window.AndroidBridge.readNativeBackupFile(this._getNativeTenantKey(), idOrFilename);
+      if (!text) throw new Error('Impossible de lire le fichier de sauvegarde sélectionné.');
+      return this.importFullBackupJson(text, { merge: false });
+    }
     if (!dirStatus.configured || !dirStatus.handle) {
       throw new Error('Aucun dossier de sauvegarde configuré.');
     }
@@ -1255,7 +1481,7 @@ class LaboDB {
     if (!granted) {
       throw new Error('Permission d’accès au dossier refusée.');
     }
-    const fileHandle = await dirStatus.handle.getFileHandle(filename);
+    const fileHandle = await dirStatus.handle.getFileHandle(idOrFilename);
     const file = await fileHandle.getFile();
     const text = await file.text();
     return this.importFullBackupJson(text, { merge: false });
@@ -1478,7 +1704,7 @@ class LaboDB {
       this.currentUser = user;
       await this._notifySyncChange();
       if (user && navigator.onLine) {
-        this.flushSyncQueue();
+        this.syncSharedAndQueue();
       }
     });
 
@@ -1507,7 +1733,7 @@ class LaboDB {
     await this._assertAndBindFirebaseUid(cred.user);
     this.currentUser = cred.user;
     await this._notifySyncChange();
-    await this.flushSyncQueue();
+    await this.syncSharedAndQueue();
     return cred.user;
   }
 
@@ -1518,7 +1744,7 @@ class LaboDB {
     this.currentUser = cred.user;
     // Enfile toute la base locale pour une première synchronisation vers le cloud
     await this.enqueueAllLocalRecords();
-    await this.flushSyncQueue();
+    await this.syncSharedAndQueue();
     return cred.user;
   }
 
@@ -1547,9 +1773,74 @@ class LaboDB {
     }
   }
 
+  async syncSharedAndQueue() {
+    await this.pullSharedLabCatalog();
+    const res = await this.flushSyncQueue();
+    await this.pullSharedLabCatalog();
+    const conflicts = await this.getAllDuplicateBarcodeGroups();
+    this._notifyDuplicateConflicts(conflicts);
+    return { ...res, conflicts };
+  }
+
+  /**
+   * Télécharge le catalogue commun du même laboratoire (sans quantités, lots ni péremptions)
+   * et signale tout doublon de code à barre créé hors-ligne.
+   */
+  async pullSharedLabCatalog() {
+    if (!navigator.onLine || !this.fbFirestore || !this.currentUser || !this.db || !this.laboratoireId) {
+      return { pulled: 0 };
+    }
+    try {
+      const snap = await this.fbFirestore
+        .collection('laboratoires')
+        .doc(this.laboratoireId)
+        .collection('medicaments_communs')
+        .get();
+
+      const activeLabId = await this.getActiveLaboratoryId();
+      const localAll = await this.getAll(STORES.LAB_CATALOG);
+      let pulled = 0;
+
+      for (const docSnap of snap.docs) {
+        const remote = docSnap.data();
+        if (!remote || !remote.nomCommercial) continue;
+        const targetLabId = activeLabId || remote.laboId;
+        if (!targetLabId) continue;
+
+        const cleanRemote = {
+          id: docSnap.id,
+          laboId: targetLabId,
+          nomCommercial: String(remote.nomCommercial || '').trim(),
+          dci: String(remote.dci || '').trim(),
+          dosage: String(remote.dosage || '').trim(),
+          formeGalenique: String(remote.formeGalenique || 'Comprimé').trim(),
+          conditionnement: String(remote.conditionnement || '').trim(),
+          codeBarre: String(remote.codeBarre || '').trim(),
+          normalizedBarcode: this.normalizeBarcode(remote.normalizedBarcode || remote.codeBarre),
+          seuilAlerteStock: Math.max(1, Number(remote.seuilAlerteStock) || 10),
+          createdByUid: String(remote.createdByUid || ''),
+          createdByName: String(remote.createdByName || ''),
+          tenantId: this.tenantId,
+          updatedAt: remote.updatedAt || new Date().toISOString(),
+          _fromServer: true
+        };
+
+        const existingSameId = localAll.find((l) => l.id === cleanRemote.id);
+        if (!existingSameId || new Date(cleanRemote.updatedAt) >= new Date(existingSameId.updatedAt || 0)) {
+          await this._putLocal(STORES.LAB_CATALOG, cleanRemote);
+          pulled += 1;
+        }
+      }
+      return { pulled };
+    } catch (e) {
+      return { pulled: 0, error: e.message };
+    }
+  }
+
   /**
    * Synchronise les opérations en attente vers Cloud Firestore dès que la connexion est rétablie.
-   * Structure strictement cloisonnée par laboratoireId (slug unique) et delegueId (UID Auth) + tenantId.
+   * - Catalogue commun du laboratoire : laboratoires/{laboratoireId}/medicaments_communs/{docId} (sans lot/qté/péremption)
+   * - Données individuelles du délégué : laboratoires/{laboratoireId}/delegues/{delegueId}/{storeName}/{docId}
    */
   async flushSyncQueue() {
     if (this.isSyncing || !navigator.onLine || !this.fbFirestore || !this.currentUser || !this.db) {
@@ -1575,11 +1866,49 @@ class LaboDB {
     try {
       for (const item of queue) {
         if (item.tenantId && this.tenantId && item.tenantId !== this.tenantId) {
-          // Sécurité : ignorer et purger toute entrée étrangère à ce tenant
           await this._deleteLocal(STORES.SYNC_QUEUE, item.id);
           continue;
         }
         const targetLabSlug = item.labSlug || this.laboratoireId;
+
+        if (item.storeName === STORES.LAB_CATALOG) {
+          const sharedRef = this.fbFirestore
+            .collection('laboratoires')
+            .doc(targetLabSlug)
+            .collection('medicaments_communs')
+            .doc(item.docId);
+
+          if (item.operation === 'delete') {
+            await sharedRef.delete();
+          } else {
+            const p = item.payload || {};
+            // Ne JAMAIS envoyer quantite, numeroLot ni datePeremption dans la collection commune du laboratoire
+            await sharedRef.set(
+              {
+                id: item.docId,
+                laboId: p.laboId || targetLabSlug,
+                laboratoireId: targetLabSlug,
+                nomCommercial: p.nomCommercial || '',
+                dci: p.dci || '',
+                dosage: p.dosage || '',
+                formeGalenique: p.formeGalenique || 'Comprimé',
+                conditionnement: p.conditionnement || '',
+                codeBarre: p.codeBarre || '',
+                normalizedBarcode: this.normalizeBarcode(p.normalizedBarcode || p.codeBarre),
+                seuilAlerteStock: Math.max(1, Number(p.seuilAlerteStock) || 10),
+                createdByUid: p.createdByUid || delegueId,
+                createdByName: p.createdByName || this.activeLicense?.delegueNom || '',
+                updatedAt: p.updatedAt || new Date().toISOString(),
+                syncedAt: new Date().toISOString()
+              },
+              { merge: true }
+            );
+          }
+          await this._deleteLocal(STORES.SYNC_QUEUE, item.id);
+          synced += 1;
+          continue;
+        }
+
         const docRef = this.fbFirestore
           .collection('laboratoires')
           .doc(targetLabSlug)

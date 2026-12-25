@@ -5,8 +5,8 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '1.2.0';
-  const APP_VERSION_CODE = 12;
+  const APP_VERSION = '1.3.0';
+  const APP_VERSION_CODE = 13;
   const REMOTE_VERSION_URL = 'https://bkhmondocteur.github.io/labopocket-pro/version.json';
   const DEFAULT_APK_URL = 'https://bkhmondocteur.github.io/labopocket-pro/downloads/LaboPocket-Pro.apk';
 
@@ -34,7 +34,10 @@
     distQuickPracReturn: false,
     activeDetailPractitionerId: null,
     reportPeriodMode: 'daily',
-    lastReportData: null
+    lastReportData: null,
+    pendingDuplicateConflicts: [],
+    selectedDupKeepId: '',
+    pendingRefId: ''
   };
 
   // ==================== UTILITAIRES ====================
@@ -545,6 +548,7 @@
 
       const med = editId ? state.medications.find((m) => m.id === editId) : null;
       if (med) {
+        state.pendingRefId = med.refId || '';
         if (labSel) {
           labSel.value = med.laboId || state.activeLabId || '';
           labSel.disabled = true;
@@ -562,6 +566,7 @@
         qtyInput.min = '0';
         qtyInput.value = med.quantiteStockActuel;
       } else {
+        state.pendingRefId = '';
         document.getElementById('form-medication').reset();
         document.getElementById('med-supply-mode').value = 'new_or_edit';
         document.getElementById('med-id').value = '';
@@ -575,6 +580,7 @@
         qtyInput.min = '0';
         qtyInput.value = '0';
       }
+      document.getElementById('med-barcode-suggestion')?.classList.add('hidden');
     }
 
     // Désactiver la validation HTML cachée sur les champs masqués
@@ -649,13 +655,14 @@
         };
 
         if (isNew && laboId) {
-          // Ajoute au catalogue du laboratoire tout en synchronisant le stock (et dotation initiale si qty > 0)
+          // Ajoute au catalogue commun du laboratoire (ou réutilise une fiche existante choisie) et crée le lot individuel du délégué
           await window.LaboDB.saveLabCatalogItem({
             ...medPayload,
-            id: undefined,
+            id: state.pendingRefId || undefined,
             laboId,
             quantite: qty
           });
+          state.pendingRefId = '';
         } else {
           const prevMed = editId ? state.medications.find((m) => m.id === editId) : null;
           const saved = await window.LaboDB.saveMedication({
@@ -1282,6 +1289,7 @@
       yearValue: document.getElementById('report-year-select').value,
       customStart: document.getElementById('report-date-start').value,
       customEnd: document.getElementById('report-date-end').value,
+      movementType: document.getElementById('report-filter-type')?.value || 'all',
       medicamentId: document.getElementById('report-filter-med').value,
       profession: document.getElementById('report-filter-prof').value,
       praticienId: document.getElementById('report-filter-practitioner').value
@@ -1298,20 +1306,34 @@
 
     const tbody = document.getElementById('report-table-body');
     if (reportData.rows.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:1.5rem;">Aucune remise d'échantillon enregistrée sur cette période avec les filtres sélectionnés.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:1.5rem;">Aucun mouvement enregistré sur cette période avec les filtres sélectionnés.</td></tr>`;
     } else {
       tbody.innerHTML = reportData.rows
-        .map(
-          (r) => `
+        .map((r) => {
+          const isRemise = r.typeMouvement === 'REMISE_PRATICIEN';
+          const isEntree = r.typeMouvement === 'ENTREE_LABO';
+          const pillCls = isEntree ? 'mov-type-entree' : isRemise ? 'mov-type-remise' : 'mov-type-retour';
+          const pillLbl = window.LaboReports.getMovementTypeLabel(r.typeMouvement);
+          const qtyPrefix = isEntree ? '+' : isRemise ? '' : '-';
+          const benef = isRemise ? r.praticienNomSnapshot : (r.commentaire || pillLbl);
+          const prof = isRemise
+            ? `${esc(r.praticienProfessionSnapshot)}<br><span class="compact-item-sub">${esc(r.praticienSpecialiteSnapshot || '')}</span>`
+            : `<span class="compact-item-sub">Stock Délégué</span>`;
+          const lieu = isRemise ? (r.praticienLieuExerciceSnapshot || '-') : (r.laboNom || '-');
+          return `
         <tr>
-          <td>${esc(window.LaboReports.formatDateTime(r.dateHeure))}<br><button type="button" class="btn btn-outline btn-xs" style="margin-top:0.25rem;" data-transfer-mov="${esc(r.id)}">NFC / QR</button></td>
+          <td>${esc(window.LaboReports.formatDateTime(r.dateHeure))}<br><span class="mov-type-pill ${pillCls}">${esc(pillLbl)}</span>${
+            isRemise
+              ? ` <button type="button" class="btn btn-outline btn-xs" style="margin-top:0.2rem;" data-transfer-mov="${esc(r.id)}">NFC / QR</button>`
+              : ''
+          }</td>
           <td><strong>${esc(r.medicamentNomSnapshot)}</strong><br><span class="compact-item-sub">Lot : ${esc(r.numeroLot || 'N/A')}</span></td>
-          <td class="num-col">${r.quantite}</td>
-          <td><strong>${esc(r.praticienNomSnapshot)}</strong></td>
-          <td>${esc(r.praticienProfessionSnapshot)}<br><span class="compact-item-sub">${esc(r.praticienSpecialiteSnapshot || '')}</span></td>
-          <td>${esc(r.praticienLieuExerciceSnapshot)}</td>
-        </tr>`
-        )
+          <td class="num-col">${qtyPrefix}${r.quantite}</td>
+          <td><strong>${esc(benef)}</strong></td>
+          <td>${prof}</td>
+          <td>${esc(lieu)}</td>
+        </tr>`;
+        })
         .join('');
     }
 
@@ -1744,10 +1766,7 @@
           item.dci || '',
           item.formeGalenique || '',
           item.conditionnement || '',
-          item.numeroLot ? `Lot ${item.numeroLot}` : '',
-          item.datePeremption ? `Exp ${formatDateFR(item.datePeremption)}` : '',
-          item.codeBarre ? `QR/Code : ${item.codeBarre}` : '',
-          item.quantite !== null && item.quantite !== undefined ? `Qté : ${item.quantite}` : ''
+          item.codeBarre ? `Code : ${item.codeBarre}` : ''
         ]
           .filter(Boolean)
           .join(' • ');
@@ -1759,7 +1778,7 @@
           ${metaLine ? `<div class="compact-item-sub">${esc(metaLine)}</div>` : ''}
         </div>
         <div class="card-actions-row">
-          <button type="button" class="btn btn-gold btn-xs" data-labmed-to-stock="${esc(item.id)}">+ Stock</button>
+          <button type="button" class="btn btn-gold btn-xs" data-labmed-to-stock="${esc(item.id)}">+ Mon lot</button>
           <button type="button" class="btn btn-danger-outline btn-xs" data-labmed-del="${esc(item.id)}">&times;</button>
         </div>
       </div>`;
@@ -1827,13 +1846,14 @@
       htmlParts.push(`<div class="compact-item-sub" style="font-weight:700;color:var(--navy);">Fichiers du dossier « ${esc(dirStatus.dirName)} »</div>`);
       folderFiles.forEach((f) => {
         const kb = (f.sizeBytes / 1024).toFixed(1);
+        const fileKey = f.id || f.name;
         htmlParts.push(`
           <div class="compact-item">
             <div class="compact-item-main">
               <div class="compact-item-title">${esc(f.name)}</div>
               <div class="compact-item-sub">${window.LaboReports.formatDateTime(f.lastModified)} • ${kb} Ko</div>
             </div>
-            <button type="button" class="btn btn-gold btn-xs" data-restore-folder-file="${esc(f.name)}">Restaurer</button>
+            <button type="button" class="btn btn-gold btn-xs" data-restore-folder-file="${esc(fileKey)}">Restaurer</button>
           </div>`);
       });
     }
@@ -1991,9 +2011,15 @@
     const apkHref = (info && info.remote && info.remote.apkUrl) || DEFAULT_APK_URL;
     if (btnDlApk) btnDlApk.href = apkHref;
 
+    const aboutLine = document.getElementById('about-version-line');
+    if (aboutLine) {
+      const modeLabel = local.isAndroidApk ? 'Android APK' : 'PWA Web';
+      aboutLine.textContent = `Version v${local.version} (build ${local.versionCode}) • ${modeLabel}`;
+    }
+
     if (box) {
       const modeLabel = local.isAndroidApk ? 'Application Android (APK)' : 'Application Web (PWA)';
-      let html = `<strong>Version installée :</strong> v${esc(local.version)} (build ${local.versionCode}) — ${esc(modeLabel)}`;
+      let html = `<strong>Version actuelle :</strong> v${esc(local.version)} (build ${local.versionCode}) — ${esc(modeLabel)}`;
 
       if (info && info.checkedAt) {
         if (info.error) {
@@ -2254,23 +2280,12 @@
     });
 
     document.getElementById('med-supply-mode').addEventListener('change', syncMedicationModalFields);
+    document.getElementById('med-barcode').addEventListener('input', (e) => {
+      updateBarcodeDuplicateSuggestion('med-barcode-suggestion', e.target.value, document.getElementById('med-labo-id')?.value, applyCatalogMatchToMedModal);
+    });
     document.getElementById('med-lab-catalog-select').addEventListener('change', (e) => {
       const ref = state.activeLabCatalog.find((x) => x.id === e.target.value);
-      if (!ref) return;
-      if (ref.laboId) document.getElementById('med-labo-id').value = ref.laboId;
-      document.getElementById('med-nom').value = ref.nomCommercial;
-      document.getElementById('med-dci').value = ref.dci || '';
-      document.getElementById('med-dosage').value = ref.dosage || '';
-      if (ref.formeGalenique) document.getElementById('med-forme').value = ref.formeGalenique;
-      document.getElementById('med-cond').value = ref.conditionnement || '';
-      document.getElementById('med-barcode').value = ref.codeBarre || '';
-      document.getElementById('med-lot').value = ref.numeroLot || '';
-      document.getElementById('med-expiry').value = ref.datePeremption || '';
-      document.getElementById('med-threshold').value = ref.seuilAlerteStock || 10;
-      if (ref.quantite !== null && ref.quantite !== undefined) {
-        document.getElementById('med-qty').value = ref.quantite;
-      }
-      document.getElementById('med-lot').focus();
+      if (ref) applyCatalogMatchToMedModal(ref);
     });
     document.getElementById('btn-delete-med-modal').addEventListener('click', async () => {
       const medId = document.getElementById('med-id').value;
@@ -2306,6 +2321,7 @@
         document.getElementById('med-barcode').value = parsed.barcode;
         if (parsed.lot) document.getElementById('med-lot').value = parsed.lot;
         if (parsed.expiry) document.getElementById('med-expiry').value = parsed.expiry;
+        updateBarcodeDuplicateSuggestion('med-barcode-suggestion', parsed.barcode, document.getElementById('med-labo-id')?.value, applyCatalogMatchToMedModal);
         showToast(`Code-barres capturé : ${parsed.barcode}`, 'success');
       }, 'Scanner la boîte');
     });
@@ -2490,6 +2506,7 @@
       'report-year-select',
       'report-date-start',
       'report-date-end',
+      'report-filter-type',
       'report-filter-med',
       'report-filter-prof',
       'report-filter-practitioner'
@@ -2583,8 +2600,9 @@
     document.getElementById('btn-fb-sync-now').addEventListener('click', async () => {
       try {
         await window.LaboDB.enqueueAllLocalRecords();
-        const res = await window.LaboDB.flushSyncQueue();
-        showToast(`Synchronisation terminée (${res.synced} document(s) envoyé(s)).`, 'success');
+        const res = await window.LaboDB.syncSharedAndQueue();
+        await refreshAllData();
+        showToast(`Synchronisation terminée (${res.synced} envoyé(s)).`, 'success');
       } catch (err) {
         showToast(err.message, 'error');
       }
@@ -2669,11 +2687,24 @@
       showToast('Laboratoire supprimé.', 'info');
     });
 
+    document.getElementById('labmed-barcode').addEventListener('input', (e) => {
+      updateBarcodeDuplicateSuggestion('labmed-barcode-suggestion', e.target.value, state.settingsLabId, (match) => {
+        closeModal('modal-profile');
+        openMedicationModal('new_or_edit', '');
+        applyCatalogMatchToMedModal(match);
+      });
+    });
+
     document.getElementById('btn-scan-labmed-form').addEventListener('click', () => {
       window.LaboScanner.open((parsed) => {
         document.getElementById('labmed-barcode').value = parsed.barcode;
         if (parsed.lot) document.getElementById('labmed-lot').value = parsed.lot;
         if (parsed.expiry) document.getElementById('labmed-expiry').value = parsed.expiry;
+        updateBarcodeDuplicateSuggestion('labmed-barcode-suggestion', parsed.barcode, state.settingsLabId, (match) => {
+          closeModal('modal-profile');
+          openMedicationModal('new_or_edit', '');
+          applyCatalogMatchToMedModal(match);
+        });
         showToast(`Code scanné : ${parsed.barcode}`, 'success');
       }, 'Scanner le médicament du laboratoire');
     });
@@ -2683,22 +2714,40 @@
       try {
         if (!state.settingsLabId) throw new Error('Créez ou sélectionnez d’abord un laboratoire.');
         const rawQty = document.getElementById('labmed-qty').value;
+        const barcodeVal = document.getElementById('labmed-barcode').value;
+        const matches = await window.LaboDB.findCatalogDuplicatesByBarcode(barcodeVal, state.settingsLabId);
+        let reuseId = undefined;
+        if (matches.length > 0) {
+          const existing = matches[0];
+          const okReuse = window.confirm(
+            `Ce code à barres existe déjà dans la base commune du laboratoire (« ${existing.nomCommercial} »).\nVoulez-vous utiliser cette fiche commune pour ajouter votre lot personnel ?`
+          );
+          if (!okReuse) return;
+          reuseId = existing.id;
+        }
         await window.LaboDB.saveLabCatalogItem({
+          id: reuseId,
           laboId: state.settingsLabId,
-          nomCommercial: document.getElementById('labmed-nom').value,
-          dci: document.getElementById('labmed-dci').value,
-          dosage: document.getElementById('labmed-dosage').value,
-          formeGalenique: document.getElementById('labmed-forme').value || 'Comprimé',
-          conditionnement: document.getElementById('labmed-cond').value,
+          nomCommercial: reuseId ? matches[0].nomCommercial : document.getElementById('labmed-nom').value,
+          dci: reuseId ? matches[0].dci : document.getElementById('labmed-dci').value,
+          dosage: reuseId ? matches[0].dosage : document.getElementById('labmed-dosage').value,
+          formeGalenique: reuseId ? matches[0].formeGalenique : (document.getElementById('labmed-forme').value || 'Comprimé'),
+          conditionnement: reuseId ? matches[0].conditionnement : document.getElementById('labmed-cond').value,
           datePeremption: document.getElementById('labmed-expiry').value,
           numeroLot: document.getElementById('labmed-lot').value,
-          codeBarre: document.getElementById('labmed-barcode').value,
+          codeBarre: barcodeVal,
           quantite: normalizeOptionalQty(rawQty)
         });
         e.target.reset();
         document.getElementById('labmed-forme').value = 'Comprimé';
+        document.getElementById('labmed-barcode-suggestion')?.classList.add('hidden');
         await refreshAllData();
-        showToast('Médicament ajouté au laboratoire et synchronisé avec le stock.', 'success');
+        showToast(
+          reuseId
+            ? 'Lot personnel ajouté à la fiche commune existante.'
+            : 'Médicament partagé dans le catalogue du laboratoire et lot personnel ajouté.',
+          'success'
+        );
       } catch (err) {
         showToast(err.message, 'error');
       }
@@ -2972,6 +3021,143 @@
       state.updateBannerDismissed = true;
       document.getElementById('update-available-banner').classList.add('hidden');
     });
+
+    // Dossier de sauvegarde au premier lancement
+    document.getElementById('btn-choose-first-backup')?.addEventListener('click', async () => {
+      try {
+        const res = await window.LaboDB.chooseBackupDirectory();
+        closeModal('modal-first-backup');
+        showToast(`Dossier « ${res.dirName} » configuré (sauvegarde auto activée).`, 'success');
+      } catch (err) {
+        showToast(err.message, 'warn');
+      }
+    });
+    ['btn-later-first-backup', 'btn-skip-first-backup'].forEach((id) => {
+      document.getElementById(id)?.addEventListener('click', async () => {
+        await window.LaboDB.markBackupPromptSeen();
+        closeModal('modal-first-backup');
+      });
+    });
+
+    // Fusion obligatoire des doublons de code à barres
+    document.getElementById('dup-compare-grid')?.addEventListener('click', (e) => {
+      const card = e.target.closest('[data-dup-keep-id]');
+      if (!card) return;
+      state.selectedDupKeepId = card.dataset.dupKeepId;
+      document.querySelectorAll('#dup-compare-grid .dup-card').forEach((el) => {
+        el.classList.toggle('selected', el.dataset.dupKeepId === state.selectedDupKeepId);
+      });
+    });
+    document.getElementById('btn-confirm-dup-merge')?.addEventListener('click', confirmCurrentDuplicateMerge);
+  }
+
+  function applyCatalogMatchToMedModal(ref) {
+    if (!ref) return;
+    state.pendingRefId = ref.id;
+    if (ref.laboId) document.getElementById('med-labo-id').value = ref.laboId;
+    document.getElementById('med-nom').value = ref.nomCommercial || '';
+    document.getElementById('med-dci').value = ref.dci || '';
+    document.getElementById('med-dosage').value = ref.dosage || '';
+    if (ref.formeGalenique) document.getElementById('med-forme').value = ref.formeGalenique;
+    document.getElementById('med-cond').value = ref.conditionnement || '';
+    document.getElementById('med-barcode').value = ref.codeBarre || '';
+    document.getElementById('med-threshold').value = ref.seuilAlerteStock || 10;
+    document.getElementById('med-barcode-suggestion')?.classList.add('hidden');
+    document.getElementById('med-lot').focus();
+    showToast(`Fiche « ${ref.nomCommercial} » reprise — saisissez votre lot et quantité.`, 'info');
+  }
+
+  async function updateBarcodeDuplicateSuggestion(boxId, code, laboId, onUseMatch) {
+    const box = document.getElementById(boxId);
+    if (!box) return;
+    const norm = window.LaboDB.normalizeBarcode(code);
+    if (!norm || norm.length < 4) {
+      box.classList.add('hidden');
+      box.innerHTML = '';
+      return;
+    }
+    const matches = await window.LaboDB.findCatalogDuplicatesByBarcode(code, laboId || null);
+    const filtered = matches.filter((m) => m.id !== state.pendingRefId);
+    if (filtered.length === 0) {
+      box.classList.add('hidden');
+      box.innerHTML = '';
+      return;
+    }
+    const hit = filtered[0];
+    box.innerHTML = `
+      <div>
+        <strong>Déjà enregistré dans le labo :</strong> ${esc(formatMedTitle(hit))}
+        ${hit.dci ? `<span class="compact-item-sub">(${esc(hit.dci)})</span>` : ''}
+      </div>
+      <button type="button" class="btn btn-gold btn-xs">Utiliser cette fiche</button>
+    `;
+    box.classList.remove('hidden');
+    box.querySelector('button').addEventListener('click', () => onUseMatch(hit));
+  }
+
+  function handleDuplicateConflicts(conflicts) {
+    if (!Array.isArray(conflicts) || conflicts.length === 0) return;
+    state.pendingDuplicateConflicts = conflicts;
+    showNextDuplicateConflictModal();
+  }
+
+  function showNextDuplicateConflictModal() {
+    if (!state.pendingDuplicateConflicts || state.pendingDuplicateConflicts.length === 0) {
+      closeModal('modal-duplicate-merge');
+      return;
+    }
+    const conflict = state.pendingDuplicateConflicts[0];
+    if (!conflict || !conflict.items || conflict.items.length < 2) {
+      state.pendingDuplicateConflicts.shift();
+      return showNextDuplicateConflictModal();
+    }
+
+    const first = conflict.items[0];
+    const second = conflict.items[1];
+    state.selectedDupKeepId = first.id;
+
+    const banner = document.getElementById('dup-conflict-banner');
+    const grid = document.getElementById('dup-compare-grid');
+    if (banner) {
+      banner.innerHTML = `<strong>Doublon détecté pour le code-barres <code>${esc(conflict.normalizedBarcode)}</code></strong><br>Sélectionnez la fiche principale à conserver pour fusionner les deux fiches.`;
+    }
+    if (grid) {
+      grid.innerHTML = [first, second]
+        .map((item, idx) => {
+          const originLbl = item._fromServer ? 'Base Labo (Serveur)' : idx === 0 ? 'Fiche 1' : 'Ajout hors-ligne';
+          return `
+          <div class="dup-card ${idx === 0 ? 'selected' : ''}" data-dup-keep-id="${esc(item.id)}">
+            <span class="dup-card-badge">${esc(originLbl)}</span>
+            <div class="compact-item-title">${esc(formatMedTitle(item))}</div>
+            <div class="compact-item-sub">${esc([item.dci, item.formeGalenique, item.conditionnement].filter(Boolean).join(' • ') || '—')}</div>
+            <div class="compact-item-sub" style="margin-top:0.25rem;">Code : <code>${esc(item.codeBarre || '')}</code></div>
+          </div>`;
+        })
+        .join('');
+    }
+    openModal('modal-duplicate-merge');
+  }
+
+  async function confirmCurrentDuplicateMerge() {
+    const conflict = state.pendingDuplicateConflicts[0];
+    if (!conflict || conflict.items.length < 2) {
+      closeModal('modal-duplicate-merge');
+      return;
+    }
+    const keepId = state.selectedDupKeepId || conflict.items[0].id;
+    const removeItem = conflict.items.find((x) => x.id !== keepId) || conflict.items[1];
+    try {
+      await window.LaboDB.mergeCatalogDuplicates({
+        keepId,
+        removeId: removeItem.id
+      });
+      state.pendingDuplicateConflicts.shift();
+      await refreshAllData();
+      showToast('Doublon fusionné avec succès.', 'success');
+      showNextDuplicateConflictModal();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
   }
 
   let deferredInstallPrompt = null;
@@ -3062,11 +3248,18 @@
       switchView(hash);
     }
 
-    setTimeout(() => {
+    setTimeout(async () => {
       if (navigator.onLine) {
         checkForAppUpdates({ silent: true });
+        await window.LaboDB.syncSharedAndQueue();
       }
-    }, 2500);
+      const conflicts = await window.LaboDB.getAllDuplicateBarcodeGroups();
+      if (conflicts.length > 0) {
+        handleDuplicateConflicts(conflicts);
+      } else if (await window.LaboDB.needsFirstBackupFolderPrompt()) {
+        openModal('modal-first-backup');
+      }
+    }, 1800);
   }
 
   // ==================== DÉMARRAGE ====================
@@ -3081,6 +3274,7 @@
 
       await window.LaboDB.init();
       window.LaboDB.onSyncStatusChange(updateSyncPill);
+      window.LaboDB.onDuplicateConflicts(handleDuplicateConflicts);
 
       initReportControls();
       initSignaturePad();

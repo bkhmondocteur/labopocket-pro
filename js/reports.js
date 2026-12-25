@@ -105,40 +105,58 @@ class LaboReports {
     };
   }
 
+  getMovementTypeLabel(type) {
+    if (type === 'ENTREE_LABO') return 'Entrée Labo';
+    if (type === 'PERIME_RETOUR') return 'Retour / Périmé';
+    return 'Remise Praticien';
+  }
+
   /**
-   * Filtre les mouvements REMISE_PRATICIEN et produit les statistiques agrégées.
+   * Filtre les mouvements (Tous, Remises, Entrées, Retours) et produit les statistiques agrégées.
    */
   buildReportData(movements, filters) {
     const range = this.computePeriodRange(filters);
+    const typeFilter = filters.movementType || 'all';
 
     const rows = movements.filter((m) => {
-      if (m.typeMouvement !== 'REMISE_PRATICIEN') return false;
+      if (typeFilter !== 'all' && m.typeMouvement !== typeFilter) return false;
       const dt = new Date(m.dateHeure);
       if (dt < range.start || dt > range.end) return false;
       if (filters.medicamentId && m.medicamentId !== filters.medicamentId) return false;
-      if (filters.profession && m.praticienProfessionSnapshot !== filters.profession) return false;
-      if (filters.praticienId && m.praticienId !== filters.praticienId) return false;
+      if (filters.profession) {
+        if (m.typeMouvement !== 'REMISE_PRATICIEN' || m.praticienProfessionSnapshot !== filters.profession) return false;
+      }
+      if (filters.praticienId) {
+        if (m.typeMouvement !== 'REMISE_PRATICIEN' || m.praticienId !== filters.praticienId) return false;
+      }
       return true;
     });
 
     rows.sort((a, b) => new Date(b.dateHeure) - new Date(a.dateHeure));
 
     let totalBoxes = 0;
+    let totalInBoxes = 0;
+    let totalReturnBoxes = 0;
     const uniquePractitioners = new Set();
     const byProfession = {};
     const byMedication = {};
 
     for (const row of rows) {
       const qty = Number(row.quantite) || 0;
-      totalBoxes += qty;
-      if (row.praticienId) {
-        uniquePractitioners.add(row.praticienId);
+      if (row.typeMouvement === 'ENTREE_LABO') {
+        totalInBoxes += qty;
+      } else if (row.typeMouvement === 'PERIME_RETOUR') {
+        totalReturnBoxes += qty;
+      } else {
+        totalBoxes += qty;
+        if (row.praticienId) {
+          uniquePractitioners.add(row.praticienId);
+        }
+        const profKey = row.praticienSpecialiteSnapshot
+          ? `${row.praticienProfessionSnapshot} (${row.praticienSpecialiteSnapshot})`
+          : row.praticienProfessionSnapshot || 'Non précisé';
+        byProfession[profKey] = (byProfession[profKey] || 0) + qty;
       }
-
-      const profKey = row.praticienSpecialiteSnapshot
-        ? `${row.praticienProfessionSnapshot} (${row.praticienSpecialiteSnapshot})`
-        : row.praticienProfessionSnapshot || 'Non précisé';
-      byProfession[profKey] = (byProfession[profKey] || 0) + qty;
 
       const medKey = `${row.medicamentNomSnapshot} — Lot ${row.numeroLot || 'N/A'}`;
       byMedication[medKey] = (byMedication[medKey] || 0) + qty;
@@ -146,9 +164,12 @@ class LaboReports {
 
     return {
       periodLabel: range.label,
+      movementType: typeFilter,
       rows,
       stats: {
         totalBoxes,
+        totalInBoxes,
+        totalReturnBoxes,
         uniquePractitionersCount: uniquePractitioners.size,
         totalLines: rows.length,
         byProfession,
@@ -234,54 +255,61 @@ class LaboReports {
     doc.text(`Période : ${reportData.periodLabel}`, 16, 47);
 
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8.8);
+    doc.setFontSize(8.5);
     doc.text(
-      `Total boîtes remises : ${reportData.stats.totalBoxes}   |   Praticiens visités : ${reportData.stats.uniquePractitionersCount}   |   Édité le ${new Date().toLocaleString('fr-FR')}`,
+      `Remises : ${reportData.stats.totalBoxes} btes  |  Entrées : +${reportData.stats.totalInBoxes}  |  Retours : ${reportData.stats.totalReturnBoxes}  |  Praticiens : ${reportData.stats.uniquePractitionersCount}  |  Édité le ${new Date().toLocaleDateString('fr-FR')}`,
       16,
       53.5
     );
 
-    // Tableau des remises
-    const tableBody = reportData.rows.map((r) => [
-      this.formatDateTime(r.dateHeure),
-      `${r.medicamentNomSnapshot}\nLot : ${r.numeroLot || 'N/A'}`,
-      String(r.quantite),
-      r.praticienNomSnapshot || '-',
-      `${r.praticienProfessionSnapshot || '-'}\n(${r.praticienSpecialiteSnapshot || '-'})`,
-      r.praticienLieuExerciceSnapshot || '-'
-    ]);
+    // Tableau des mouvements
+    const tableBody = reportData.rows.map((r) => {
+      const typeLabel = this.getMovementTypeLabel(r.typeMouvement);
+      const qtyText = r.typeMouvement === 'ENTREE_LABO' ? `+${r.quantite}` : r.typeMouvement === 'PERIME_RETOUR' ? `-${r.quantite}` : String(r.quantite);
+      const benef = r.typeMouvement === 'REMISE_PRATICIEN' ? (r.praticienNomSnapshot || '-') : (r.commentaire || typeLabel);
+      const prof = r.typeMouvement === 'REMISE_PRATICIEN' ? `${r.praticienProfessionSnapshot || '-'}\n(${r.praticienSpecialiteSnapshot || '-'})` : 'Stock Délégué';
+      const lieu = r.typeMouvement === 'REMISE_PRATICIEN' ? (r.praticienLieuExerciceSnapshot || '-') : (r.laboNom || profile.laboratoireNom || '-');
+      return [
+        `${this.formatDateTime(r.dateHeure)}\n[${typeLabel}]`,
+        `${r.medicamentNomSnapshot}\nLot : ${r.numeroLot || 'N/A'}`,
+        qtyText,
+        benef,
+        prof,
+        lieu
+      ];
+    });
 
     doc.autoTable({
       startY: 63,
       margin: { left: 12, right: 12 },
       head: [[
-        'Date & Heure',
-        'Médicament (DCI + Dosage + Lot)',
+        'Date & Type',
+        'Médicament (DCI + Lot)',
         'Qté',
-        'Bénéficiaire',
-        'Profession',
-        'Lieu d\'exercice'
+        'Bénéficiaire / Motif',
+        'Catégorie',
+        'Lieu / Labo'
       ]],
-      body: tableBody.length ? tableBody : [['—', 'Aucune remise enregistrée sur cette période', '0', '—', '—', '—']],
+      body: tableBody.length ? tableBody : [['—', 'Aucun mouvement enregistré sur cette période', '0', '—', '—', '—']],
       theme: 'grid',
       headStyles: {
         fillColor: [26, 43, 76],
         textColor: [255, 255, 255],
-        fontSize: 8.3,
+        fontSize: 8.2,
         fontStyle: 'bold'
       },
       bodyStyles: {
-        fontSize: 8,
+        fontSize: 7.9,
         textColor: [30, 41, 59],
-        cellPadding: 2.6
+        cellPadding: 2.5
       },
       columnStyles: {
-        0: { cellWidth: 27 },
+        0: { cellWidth: 30 },
         1: { cellWidth: 45 },
         2: { cellWidth: 12, halign: 'center', fontStyle: 'bold' },
-        3: { cellWidth: 31 },
-        4: { cellWidth: 27 },
-        5: { cellWidth: 44 }
+        3: { cellWidth: 32 },
+        4: { cellWidth: 26 },
+        5: { cellWidth: 41 }
       },
       alternateRowStyles: { fillColor: [248, 250, 252] }
     });
@@ -341,7 +369,17 @@ class LaboReports {
     doc.text('LaboPocket Pro — Document conforme traçabilité terrain', 12, pageH - 6);
 
     const fileSlug = new Date().toISOString().slice(0, 10);
-    doc.save(`LaboPocket_Rapport_${fileSlug}.pdf`);
+    const filename = `LaboPocket_Mouvements_${fileSlug}.pdf`;
+    if (window.AndroidBridge && typeof window.AndroidBridge.saveBase64File === 'function') {
+      const dataUri = doc.output('datauristring');
+      const b64 = dataUri.includes(',') ? dataUri.split(',')[1] : '';
+      if (b64) {
+        window.AndroidBridge.saveBase64File(filename, 'application/pdf', b64);
+        return filename;
+      }
+    }
+    doc.save(filename);
+    return filename;
   }
 
   /**
@@ -353,34 +391,36 @@ class LaboReports {
     }
 
     const headerMeta = [
-      ['LABOPOCKET PRO — RAPPORT D\'ACTIVITÉ ÉCHANTILLONS MÉDICAUX'],
+      ['LABOPOCKET PRO — RAPPORT DES MOUVEMENTS'],
       ['Laboratoire', profile.laboratoireNom || ''],
       ['Délégué', `${profile.nomComplet || ''} (${profile.matricule || ''})`],
       ['Zone géographique', profile.zoneGeographique || ''],
       ['Période', reportData.periodLabel],
       ['Date d\'export', new Date().toLocaleString('fr-FR')],
       [],
-      ['Date et Heure', 'Médicament (DCI + Dosage)', 'Numéro de Lot', 'Quantité remise', 'Bénéficiaire', 'Profession', 'Spécialité', 'Lieu d\'exercice complet', 'Commentaire']
+      ['Date et Heure', 'Type de mouvement', 'Médicament (DCI + Dosage)', 'Numéro de Lot', 'Quantité', 'Bénéficiaire / Motif', 'Profession', 'Spécialité', 'Lieu d\'exercice complet', 'Commentaire']
     ];
 
     const detailRows = reportData.rows.map((r) => [
       this.formatDateTime(r.dateHeure),
+      this.getMovementTypeLabel(r.typeMouvement),
       r.medicamentNomSnapshot,
       r.numeroLot || '',
       Number(r.quantite) || 0,
-      r.praticienNomSnapshot || '',
+      r.praticienNomSnapshot || (r.typeMouvement === 'ENTREE_LABO' ? 'Entrée Labo' : 'Retour / Périmé'),
       r.praticienProfessionSnapshot || '',
       r.praticienSpecialiteSnapshot || '',
-      r.praticienLieuExerciceSnapshot || '',
+      r.praticienLieuExerciceSnapshot || r.laboNom || '',
       r.commentaire || ''
     ]);
 
     const wsDetail = XLSX.utils.aoa_to_sheet([...headerMeta, ...detailRows]);
     wsDetail['!cols'] = [
       { wch: 18 },
+      { wch: 18 },
       { wch: 32 },
       { wch: 14 },
-      { wch: 14 },
+      { wch: 12 },
       { wch: 24 },
       { wch: 14 },
       { wch: 20 },
@@ -391,9 +431,11 @@ class LaboReports {
     const summaryRows = [
       ['SYNTHÈSE STATISTIQUE DE LA PÉRIODE'],
       ['Période', reportData.periodLabel],
-      ['Total boîtes distribuées', reportData.stats.totalBoxes],
+      ['Total boîtes remises aux praticiens', reportData.stats.totalBoxes],
+      ['Total boîtes entrées en stock', reportData.stats.totalInBoxes],
+      ['Total retours / périmés', reportData.stats.totalReturnBoxes],
       ['Praticiens distincts visités', reportData.stats.uniquePractitionersCount],
-      ['Nombre de lignes de remise', reportData.stats.totalLines],
+      ['Nombre total de mouvements', reportData.stats.totalLines],
       [],
       ['Répartition par Médicament', 'Boîtes'],
       ...Object.entries(reportData.stats.byMedication),

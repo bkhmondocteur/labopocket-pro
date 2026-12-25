@@ -1720,3 +1720,97 @@ button, input, select, textarea {
 .toast.toast-success { border-left-color: #22C55E; }
 .toast.toast-error { border-left-color: #EF4444; background: #7F1D1D; }
 .toast.toast-warn { border-left-color: #F59E0B; }
+
+/* ==================== SUGGESTION CODE-BARRES, À PROPOS & FUSION DOUBLONS ==================== */
+
+.barcode-suggestion {
+  margin-top: 0.45rem;
+  padding: 0.65rem 0.8rem;
+  border-radius: 10px;
+  background: #FFFBEB;
+  border: 1.5px solid var(--gold);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.83rem;
+  color: var(--navy);
+}
+
+.about-hero-card {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  background: linear-gradient(135deg, #F8FAFC 0%, #FFFBEB 100%);
+}
+
+.about-logo {
+  width: 54px;
+  height: 54px;
+  border-radius: 50%;
+  border: 2px solid var(--gold);
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.about-title {
+  margin: 0;
+  font-size: 1.15rem;
+  color: var(--navy);
+}
+
+.about-meta {
+  margin: 0.2rem 0 0;
+  font-size: 0.84rem;
+  color: var(--text-muted);
+}
+
+.dup-compare-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 0.75rem;
+}
+
+.dup-card {
+  border: 2px solid var(--border);
+  border-radius: 12px;
+  padding: 0.8rem;
+  background: #FFFFFF;
+  cursor: pointer;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.dup-card.selected {
+  border-color: var(--gold);
+  background: #FFFDF5;
+  box-shadow: 0 4px 12px rgba(197, 155, 39, 0.16);
+}
+
+.dup-card-badge {
+  display: inline-block;
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 0.15rem 0.5rem;
+  border-radius: 999px;
+  margin-bottom: 0.4rem;
+  background: #E2E8F0;
+  color: var(--navy);
+}
+
+.dup-card.selected .dup-card-badge {
+  background: var(--gold);
+  color: #FFFFFF;
+}
+
+.mov-type-pill {
+  display: inline-block;
+  padding: 0.12rem 0.45rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.mov-type-remise { background: #E0F2FE; color: #0369A1; }
+.mov-type-entree { background: #DCFCE7; color: #15803D; }
+.mov-type-retour { background: #FEE2E2; color: #B91C1C; }

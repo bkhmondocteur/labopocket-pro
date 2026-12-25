@@ -7,13 +7,16 @@ import android.content.ComponentName;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.net.Uri;
 import android.nfc.NfcAdapter;
 import android.nfc.cardemulation.CardEmulation;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.Settings;
 import android.util.Base64;
@@ -29,17 +32,24 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Toast;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.List;
 import java.util.Locale;
 
 public class MainActivity extends Activity {
@@ -49,11 +59,14 @@ public class MainActivity extends Activity {
     private static final int REQ_FILE_CHOOSER = 1001;
     private static final int REQ_CAMERA_PERMISSION = 1002;
     private static final int REQ_UNKNOWN_SOURCES = 1003;
+    private static final int REQ_BACKUP_TREE = 1004;
+    private static final String BACKUP_PREFS = "lp_backup_prefs";
 
     private WebView webView;
     private ValueCallback<Uri[]> filePathCallback;
     private PermissionRequest pendingPermissionRequest;
     private File pendingInstallApkFile;
+    private String pendingBackupTenantKey = "default";
     private boolean nfcTransferActive = false;
     private long lastBackPressMs = 0L;
 
@@ -248,7 +261,114 @@ public class MainActivity extends Activity {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || getPackageManager().canRequestPackageInstalls()) {
                 launchApkInstaller(apk);
             }
+        } else if (requestCode == REQ_BACKUP_TREE) {
+            String tKey = pendingBackupTenantKey != null ? pendingBackupTenantKey : "default";
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                Uri treeUri = data.getData();
+                try {
+                    final int takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+                    getContentResolver().takePersistableUriPermission(treeUri, takeFlags);
+                } catch (Exception ignored) {
+                }
+                SharedPreferences prefs = getSharedPreferences(BACKUP_PREFS, MODE_PRIVATE);
+                prefs.edit().putString("tree_" + tKey, treeUri.toString()).apply();
+                String dirName = resolveTreeDisplayName(treeUri);
+                evalJs("window.onAndroidBackupDirSelected && window.onAndroidBackupDirSelected(true, " +
+                        JSONObject.quote(dirName) + ", null);");
+            } else {
+                evalJs("window.onAndroidBackupDirSelected && window.onAndroidBackupDirSelected(false, null, " +
+                        JSONObject.quote("Sélection du dossier annulée.") + ");");
+            }
         }
+    }
+
+    private String sanitizeTenantKey(String tenantKey) {
+        if (tenantKey == null || tenantKey.trim().isEmpty()) return "default";
+        return tenantKey.replaceAll("[^a-zA-Z0-9_-]", "_");
+    }
+
+    private Uri getSavedBackupTreeUri(String tenantKey) {
+        SharedPreferences prefs = getSharedPreferences(BACKUP_PREFS, MODE_PRIVATE);
+        String raw = prefs.getString("tree_" + sanitizeTenantKey(tenantKey), null);
+        if (raw == null || raw.isEmpty()) return null;
+        try {
+            return Uri.parse(raw);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private String resolveTreeDisplayName(Uri treeUri) {
+        try {
+            String treeDocId = DocumentsContract.getTreeDocumentId(treeUri);
+            Uri docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocId);
+            try (Cursor c = getContentResolver().query(
+                    docUri,
+                    new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME},
+                    null, null, null)) {
+                if (c != null && c.moveToFirst()) {
+                    String name = c.getString(0);
+                    if (name != null && !name.trim().isEmpty()) return name.trim();
+                }
+            }
+            if (treeDocId != null && treeDocId.contains(":")) {
+                String tail = treeDocId.substring(treeDocId.indexOf(':') + 1);
+                if (!tail.isEmpty()) return tail;
+            }
+        } catch (Exception ignored) {
+        }
+        return "Dossier sélectionné";
+    }
+
+    private static class BackupFileMeta {
+        final String docId;
+        final String name;
+        final long sizeBytes;
+        final long lastModified;
+
+        BackupFileMeta(String docId, String name, long sizeBytes, long lastModified) {
+            this.docId = docId;
+            this.name = name;
+            this.sizeBytes = sizeBytes;
+            this.lastModified = lastModified;
+        }
+    }
+
+    private List<BackupFileMeta> queryBackupChildren(Uri treeUri) {
+        List<BackupFileMeta> out = new ArrayList<>();
+        String treeDocId = DocumentsContract.getTreeDocumentId(treeUri);
+        Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, treeDocId);
+        String[] projection = new String[]{
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_SIZE,
+                DocumentsContract.Document.COLUMN_LAST_MODIFIED
+        };
+        try (Cursor c = getContentResolver().query(childrenUri, projection, null, null, null)) {
+            if (c != null) {
+                while (c.moveToNext()) {
+                    String docId = c.getString(0);
+                    String name = c.getString(1);
+                    String mime = c.getString(2);
+                    long size = c.isNull(3) ? 0L : c.getLong(3);
+                    long mod = c.isNull(4) ? 0L : c.getLong(4);
+                    if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) continue;
+                    if (name != null && name.toLowerCase(Locale.ROOT).endsWith(".json")) {
+                        out.add(new BackupFileMeta(docId, name, size, mod));
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        Collections.sort(out, new Comparator<BackupFileMeta>() {
+            @Override
+            public int compare(BackupFileMeta a, BackupFileMeta b) {
+                int cmp = Long.compare(b.lastModified, a.lastModified);
+                return cmp != 0 ? cmp : b.name.compareTo(a.name);
+            }
+        });
+        return out;
     }
 
     @Override
@@ -406,6 +526,142 @@ public class MainActivity extends Activity {
                 return obj.toString();
             } catch (Exception e) {
                 return "{\"isAndroidApk\":true}";
+            }
+        }
+
+        @JavascriptInterface
+        public boolean isNativeBackupFolderSupported() {
+            return true;
+        }
+
+        @JavascriptInterface
+        public void chooseNativeBackupFolder(String tenantKey) {
+            pendingBackupTenantKey = sanitizeTenantKey(tenantKey);
+            runOnUiThread(() -> {
+                try {
+                    Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                            | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                            | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                            | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+                    startActivityForResult(intent, REQ_BACKUP_TREE);
+                } catch (Exception e) {
+                    evalJs("window.onAndroidBackupDirSelected && window.onAndroidBackupDirSelected(false, null, " +
+                            JSONObject.quote("Impossible d'ouvrir le sélecteur de dossier : " + e.getMessage()) + ");");
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public String getNativeBackupFolderInfo(String tenantKey) {
+            try {
+                Uri treeUri = getSavedBackupTreeUri(tenantKey);
+                JSONObject obj = new JSONObject();
+                obj.put("supported", true);
+                obj.put("configured", treeUri != null);
+                obj.put("dirName", treeUri != null ? resolveTreeDisplayName(treeUri) : JSONObject.NULL);
+                return obj.toString();
+            } catch (Exception e) {
+                return "{\"supported\":true,\"configured\":false}";
+            }
+        }
+
+        @JavascriptInterface
+        public void clearNativeBackupFolder(String tenantKey) {
+            SharedPreferences prefs = getSharedPreferences(BACKUP_PREFS, MODE_PRIVATE);
+            prefs.edit().remove("tree_" + sanitizeTenantKey(tenantKey)).apply();
+        }
+
+        @JavascriptInterface
+        public String writeNativeBackupFile(String tenantKey, String filename, String jsonContent, int maxFiles) {
+            JSONObject res = new JSONObject();
+            try {
+                Uri treeUri = getSavedBackupTreeUri(tenantKey);
+                if (treeUri == null) {
+                    res.put("ok", false);
+                    res.put("error", "Aucun dossier sélectionné.");
+                    return res.toString();
+                }
+                ContentResolver resolver = getContentResolver();
+                String treeDocId = DocumentsContract.getTreeDocumentId(treeUri);
+                Uri parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocId);
+                Uri createdUri = DocumentsContract.createDocument(resolver, parentDocUri, "application/json", filename);
+                if (createdUri == null) {
+                    throw new IOException("Création du fichier refusée dans ce dossier.");
+                }
+                try (OutputStream out = resolver.openOutputStream(createdUri, "w")) {
+                    if (out == null) throw new IOException("Flux d'écriture indisponible.");
+                    out.write(jsonContent.getBytes(StandardCharsets.UTF_8));
+                }
+
+                // Rotation stricte : garder au plus maxFiles fichiers auto/manuels labopocket_backup_*.json
+                int limit = maxFiles > 0 ? maxFiles : 5;
+                List<BackupFileMeta> all = queryBackupChildren(treeUri);
+                List<BackupFileMeta> autoFiles = new ArrayList<>();
+                for (BackupFileMeta meta : all) {
+                    if (meta.name.startsWith("labopocket_backup_") && meta.name.endsWith(".json")) {
+                        autoFiles.add(meta);
+                    }
+                }
+                for (int i = limit; i < autoFiles.size(); i++) {
+                    try {
+                        Uri delUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, autoFiles.get(i).docId);
+                        DocumentsContract.deleteDocument(resolver, delUri);
+                    } catch (Exception ignored) {
+                    }
+                }
+
+                res.put("ok", true);
+                res.put("dirName", resolveTreeDisplayName(treeUri));
+                res.put("filename", filename);
+                return res.toString();
+            } catch (Exception e) {
+                try {
+                    res.put("ok", false);
+                    res.put("error", e.getMessage());
+                } catch (Exception ignored) {
+                }
+                return res.toString();
+            }
+        }
+
+        @JavascriptInterface
+        public String listNativeBackupFiles(String tenantKey) {
+            JSONArray arr = new JSONArray();
+            try {
+                Uri treeUri = getSavedBackupTreeUri(tenantKey);
+                if (treeUri == null) return "[]";
+                List<BackupFileMeta> list = queryBackupChildren(treeUri);
+                for (BackupFileMeta meta : list) {
+                    JSONObject o = new JSONObject();
+                    o.put("docId", meta.docId);
+                    o.put("name", meta.name);
+                    o.put("sizeBytes", meta.sizeBytes);
+                    o.put("lastModified", meta.lastModified);
+                    arr.put(o);
+                }
+            } catch (Exception ignored) {
+            }
+            return arr.toString();
+        }
+
+        @JavascriptInterface
+        public String readNativeBackupFile(String tenantKey, String docId) {
+            try {
+                Uri treeUri = getSavedBackupTreeUri(tenantKey);
+                if (treeUri == null || docId == null || docId.isEmpty()) return "";
+                Uri docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
+                try (InputStream in = getContentResolver().openInputStream(docUri);
+                     BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
+                    StringBuilder sb = new StringBuilder();
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        sb.append(line).append('\n');
+                    }
+                    return sb.toString();
+                }
+            } catch (Exception e) {
+                return "";
             }
         }
 
