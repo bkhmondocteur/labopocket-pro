@@ -395,8 +395,19 @@ class LaboDB {
     if (profiles.length === 0) {
       await this._putLocal(STORES.PROFILE, {
         ...DEFAULT_PROFILE,
-        ...(license ? { laboratoireNom: license.laboratoireNom, nomComplet: license.delegueNom } : {}),
+        ...(license
+          ? {
+              laboratoireNom: license.laboratoireNom,
+              nomComplet: license.delegueNom,
+              telephone: license.telephone || ''
+            }
+          : {}),
         tenantId: this.tenantId
+      });
+    } else if (license && license.telephone && !profiles[0].telephone) {
+      await this._putLocal(STORES.PROFILE, {
+        ...profiles[0],
+        telephone: license.telephone
       });
     }
   }

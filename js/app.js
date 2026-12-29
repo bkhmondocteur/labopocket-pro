@@ -5,8 +5,8 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '1.3.0';
-  const APP_VERSION_CODE = 13;
+  const APP_VERSION = '1.4.0';
+  const APP_VERSION_CODE = 14;
   const REMOTE_VERSION_URL = 'https://bkhmondocteur.github.io/labopocket-pro/version.json';
   const DEFAULT_APK_URL = 'https://bkhmondocteur.github.io/labopocket-pro/downloads/LaboPocket-Pro.apk';
 
@@ -1424,8 +1424,15 @@
       nomInput.readOnly = true;
       laboInput.readOnly = true;
       if (licBox) {
-        licBox.innerHTML = `<strong>Licence active :</strong> <code>${esc(state.activeLicense.licenseKey)}</code><br>
-          <strong>Laboratoire :</strong> ${esc(state.activeLicense.laboratoireNom)} • <strong>Délégué :</strong> ${esc(state.activeLicense.delegueNom)}`;
+        const lic = state.activeLicense;
+        const isTrial = Boolean(lic.isTrial || String(lic.licenseKey || '').startsWith('GRATUIT-'));
+        const remDays = window.LaboLicense.getRemainingDays(lic);
+        const expText = lic.expiresAt || lic.expiryDate ? window.LaboLicense.formatExpiryFr(lic.expiresAt || lic.expiryDate) : 'Illimitée';
+        const statusLine = isTrial
+          ? `<span style="color:#B45309;font-weight:700;">Essai gratuit 3 mois — ${remDays} jour(s) restant(s) (expire le ${esc(expText)})</span>`
+          : `<span style="color:var(--ok);font-weight:700;">Licence complète active${lic.expiryDate ? ` (échéance : ${esc(expText)})` : ''}</span>`;
+        licBox.innerHTML = `${statusLine}<br><strong>Clé :</strong> <code>${esc(lic.licenseKey)}</code><br>
+          <strong>Laboratoire :</strong> ${esc(lic.laboratoireNom)} • <strong>Délégué :</strong> ${esc(lic.delegueNom)}`;
       }
     } else {
       nomInput.readOnly = false;
@@ -2612,30 +2619,19 @@
       showToast('Déconnecté de Firebase Cloud.', 'info');
     });
 
+    document.getElementById('btn-request-license-sms')?.addEventListener('click', () => {
+      requestNewLicenseBySms({ isExpired: false });
+    });
+
+    document.getElementById('btn-about-request-sms')?.addEventListener('click', () => {
+      requestNewLicenseBySms({ isExpired: false });
+    });
+
     document.getElementById('btn-revoke-license').addEventListener('click', async () => {
       if (!window.confirm('Déconnecter la licence actuelle de cet appareil ? (La base locale de ce délégué reste isolée et conservée.)')) {
         return;
       }
-      await window.LaboDB.closeSession();
-      await window.LaboLicense.clearLicense();
-      state.activeLicense = null;
-      state.profile = null;
-      state.medications = [];
-      state.practitioners = [];
-      state.movements = [];
-      state.laboratories = [];
-      state.activeLabId = '';
-      state.settingsLabId = '';
-      state.labCatalog = [];
-      state.activeLabCatalog = [];
-      state.distCart = [];
-      state.distSelectedPractitionerId = null;
-      state.lastReportData = null;
-      closeModal('modal-profile');
-      document.getElementById('app-shell').classList.add('hidden');
-      document.getElementById('license-gate').classList.remove('hidden');
-      document.getElementById('lic-key').value = '';
-      document.getElementById('lic-error-msg').classList.add('hidden');
+      await forceLogoutToLicenseGate({ showExpiredBanner: false });
     });
 
     // Réinitialisation base locale
@@ -3190,10 +3186,173 @@
     });
   }
 
+  async function requestNewLicenseBySms({ isExpired = false } = {}) {
+    const lic = state.activeLicense;
+    const last = window.LaboLicense.getLastIdentity();
+    const labInput = document.getElementById('lic-labo')?.value?.trim();
+    const delInput = document.getElementById('lic-delegate')?.value?.trim();
+    const telInput = document.getElementById('lic-phone')?.value?.trim();
+
+    const params = {
+      laboratoireNom: lic?.laboratoireNom || labInput || last?.laboratoireNom || state.profile?.laboratoireNom || '',
+      delegueNom: lic?.delegueNom || delInput || last?.delegueNom || state.profile?.nomComplet || '',
+      telephone: lic?.telephone || telInput || last?.telephone || state.profile?.telephone || '',
+      licenseKey: lic?.licenseKey || last?.licenseKey || '',
+      expiresAt: lic?.expiresAt || lic?.expiryDate || last?.expiresAt || '',
+      isExpired
+    };
+
+    const msg = window.LaboLicense.buildLicenseSmsMessage(params);
+    const smsUri = window.LaboLicense.buildSmsUri(params);
+
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(msg).catch(() => {});
+      }
+    } catch (e) {}
+
+    try {
+      window.location.href = smsUri;
+    } catch (e) {
+      showToast(`Envoyez ce SMS au ${window.LaboLicense.EDITOR_SMS_PHONE} (copié).`, 'info');
+    }
+  }
+
+  async function forceLogoutToLicenseGate({ showExpiredBanner = false, title = '', reason = '' } = {}) {
+    if (state.activeLicense) {
+      window.LaboLicense.saveLastIdentity({
+        ...state.activeLicense,
+        reason: showExpiredBanner ? (reason || 'expired') : ''
+      });
+    }
+    await window.LaboDB.closeSession();
+    await window.LaboLicense.clearLicense();
+    state.activeLicense = null;
+    state.profile = null;
+    state.medications = [];
+    state.practitioners = [];
+    state.movements = [];
+    state.laboratories = [];
+    state.activeLabId = '';
+    state.settingsLabId = '';
+    state.labCatalog = [];
+    state.activeLabCatalog = [];
+    state.distCart = [];
+    state.distSelectedPractitionerId = null;
+    state.lastReportData = null;
+
+    closeModal('modal-profile');
+    closeModal('modal-first-backup');
+    closeModal('modal-duplicate-merge');
+    closeModal('modal-remise-transfer');
+    document.getElementById('app-shell').classList.add('hidden');
+    document.getElementById('license-gate').classList.remove('hidden');
+
+    prefillLicenseGateFromLastIdentity({ showExpiredBanner, title, reason });
+  }
+
+  function prefillLicenseGateFromLastIdentity({ showExpiredBanner = false, title = '', reason = '' } = {}) {
+    const last = window.LaboLicense.getLastIdentity();
+    if (last) {
+      if (last.laboratoireNom) document.getElementById('lic-labo').value = last.laboratoireNom;
+      if (last.delegueNom) document.getElementById('lic-delegate').value = last.delegueNom;
+      if (last.telephone) document.getElementById('lic-phone').value = last.telephone;
+    }
+    document.getElementById('lic-key').value = '';
+    const errBox = document.getElementById('lic-error-msg');
+    if (errBox) {
+      errBox.classList.add('hidden');
+      errBox.textContent = '';
+    }
+    const banner = document.getElementById('lic-expired-banner');
+    if (banner) {
+      if (showExpiredBanner) {
+        if (title) document.getElementById('lic-expired-title').textContent = title;
+        if (reason) document.getElementById('lic-expired-desc').textContent = `${reason} Envoyez un SMS au +216 53 573 117 pour obtenir une nouvelle clé de licence.`;
+        banner.classList.remove('hidden');
+      } else {
+        banner.classList.add('hidden');
+      }
+    }
+  }
+
+  async function verifyActiveLicenseIntegrity() {
+    if (!state.activeLicense) return true;
+    const res = await window.LaboLicense.checkActiveLicenseRemote(state.activeLicense);
+    if (!res.ok) {
+      await forceLogoutToLicenseGate({
+        showExpiredBanner: true,
+        title: res.revoked ? 'Licence révoquée par l’éditeur' : 'Période gratuite / licence expirée',
+        reason: res.reason
+      });
+      showToast(res.reason || 'Licence expirée ou révoquée.', 'error');
+      return false;
+    }
+    if (res.license) {
+      state.activeLicense = res.license;
+    }
+    return true;
+  }
+
   function bindLicenseForm() {
     const form = document.getElementById('form-license-activation');
+    const trialBtn = document.getElementById('btn-activate-trial');
+    const expiredSmsBtn = document.getElementById('btn-lic-expired-sms');
     const errBox = document.getElementById('lic-error-msg');
     if (!form) return;
+
+    if (expiredSmsBtn) {
+      expiredSmsBtn.addEventListener('click', () => requestNewLicenseBySms({ isExpired: true }));
+    }
+
+    async function completeActivation(license, successMsg) {
+      await window.LaboLicense.saveLicense(license);
+      state.activeLicense = license;
+      await window.LaboDB.initForLicense(license);
+      state.distCart = [];
+      state.distSelectedPractitionerId = null;
+      state.settingsLabId = '';
+      await unlockAndStartApp();
+      showToast(successMsg, 'success');
+    }
+
+    if (trialBtn) {
+      trialBtn.addEventListener('click', async () => {
+        errBox.classList.add('hidden');
+        errBox.textContent = '';
+        trialBtn.disabled = true;
+        try {
+          const labName = document.getElementById('lic-labo').value;
+          const delegateName = document.getElementById('lic-delegate').value;
+          const phone = document.getElementById('lic-phone').value;
+          const check = await window.LaboLicense.activateFreeTrial(labName, delegateName, phone);
+          if (!check.valid) {
+            errBox.textContent = check.reason;
+            errBox.classList.remove('hidden');
+            if (check.expired || check.revoked) {
+              prefillLicenseGateFromLastIdentity({
+                showExpiredBanner: true,
+                title: check.revoked ? 'Licence révoquée par l’éditeur' : 'Période gratuite de 3 mois terminée',
+                reason: check.reason
+              });
+              errBox.textContent = check.reason;
+              errBox.classList.remove('hidden');
+            }
+            return;
+          }
+          const expFr = window.LaboLicense.formatExpiryFr(check.license.expiresAt);
+          await completeActivation(
+            check.license,
+            `Accès gratuit 3 mois activé jusqu’au ${expFr} (${check.license.licenseKey}).`
+          );
+        } catch (err) {
+          errBox.textContent = err.message || 'Erreur lors de l’activation de l’essai gratuit.';
+          errBox.classList.remove('hidden');
+        } finally {
+          trialBtn.disabled = false;
+        }
+      });
+    }
 
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -3203,27 +3362,29 @@
       try {
         const labName = document.getElementById('lic-labo').value;
         const delegateName = document.getElementById('lic-delegate').value;
+        const phone = document.getElementById('lic-phone').value;
         const key = document.getElementById('lic-key').value;
 
-        const check = await window.LaboLicense.verifyLicense(labName, delegateName, key);
-        if (!check.valid) {
-          errBox.textContent = check.reason;
+        if (!String(key || '').trim()) {
+          errBox.textContent = 'Saisissez votre clé de licence ou cliquez sur « Activer l’accès gratuit (3 mois) ».';
           errBox.classList.remove('hidden');
           return;
         }
 
-        await window.LaboLicense.saveLicense(check.license);
-        state.activeLicense = check.license;
+        const check = await window.LaboLicense.verifyLicense(labName, delegateName, key, {
+          checkRemote: true,
+          phone
+        });
+        if (!check.valid) {
+          errBox.textContent = check.reason;
+          errBox.classList.remove('hidden');
+          if (check.expired || check.revoked) {
+            document.getElementById('lic-expired-banner')?.classList.remove('hidden');
+          }
+          return;
+        }
 
-        // Ouvre la base IndexedDB strictement isolée pour ce couple (Laboratoire, Délégué)
-        await window.LaboDB.initForLicense(check.license);
-
-        state.distCart = [];
-        state.distSelectedPractitionerId = null;
-        state.settingsLabId = '';
-
-        await unlockAndStartApp();
-        showToast('Licence activée avec succès ! Session et base de données isolées prêtes.', 'success');
+        await completeActivation(check.license, 'Licence activée avec succès ! Session et base de données isolées prêtes.');
       } catch (err) {
         console.error('Erreur activation licence:', err);
         errBox.textContent = err.message || 'Erreur lors de l’activation de la licence.';
@@ -3231,6 +3392,8 @@
       }
     });
   }
+
+  let _licenseTimerBound = false;
 
   async function unlockAndStartApp() {
     document.getElementById('license-gate').classList.add('hidden');
@@ -3248,7 +3411,19 @@
       switchView(hash);
     }
 
+    if (!_licenseTimerBound) {
+      _licenseTimerBound = true;
+      window.addEventListener('online', () => {
+        if (state.activeLicense) verifyActiveLicenseIntegrity();
+      });
+      setInterval(() => {
+        if (state.activeLicense) verifyActiveLicenseIntegrity();
+      }, 5 * 60 * 1000);
+    }
+
     setTimeout(async () => {
+      const stillValid = await verifyActiveLicenseIntegrity();
+      if (!stillValid) return;
       if (navigator.onLine) {
         checkForAppUpdates({ silent: true });
         await window.LaboDB.syncSharedAndQueue();
@@ -3259,7 +3434,7 @@
       } else if (await window.LaboDB.needsFirstBackupFolderPrompt()) {
         openModal('modal-first-backup');
       }
-    }, 1800);
+    }, 1500);
   }
 
   // ==================== DÉMARRAGE ====================
@@ -3285,6 +3460,21 @@
       if (!savedLicense) {
         document.getElementById('app-shell').classList.add('hidden');
         document.getElementById('license-gate').classList.remove('hidden');
+        const last = window.LaboLicense.getLastIdentity();
+        prefillLicenseGateFromLastIdentity({
+          showExpiredBanner: Boolean(last && (last.reason === 'expired' || last.reason === 'revoked')),
+          title: last?.reason === 'revoked' ? 'Licence révoquée par l’éditeur' : 'Période gratuite expirée'
+        });
+        return;
+      }
+
+      if (window.LaboLicense.isLicenseExpired(savedLicense)) {
+        state.activeLicense = savedLicense;
+        await forceLogoutToLicenseGate({
+          showExpiredBanner: true,
+          title: savedLicense.status === 'revoked' ? 'Licence révoquée par l’éditeur' : 'Période gratuite de 3 mois expirée',
+          reason: `Échéance atteinte le ${window.LaboLicense.formatExpiryFr(savedLicense.expiresAt || savedLicense.expiryDate)}.`
+        });
         return;
       }
 

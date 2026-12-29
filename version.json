@@ -1,9 +1,9 @@
 {
   "app": "LaboPocket Pro",
-  "version": "1.3.0",
-  "versionCode": 13,
-  "buildDate": "2026-12-25",
+  "version": "1.4.0",
+  "versionCode": 14,
+  "buildDate": "2026-12-29",
   "apkUrl": "https://bkhmondocteur.github.io/labopocket-pro/downloads/LaboPocket-Pro.apk",
   "repoUrl": "https://github.com/bkhmondocteur/labopocket-pro",
-  "notes": "Catalogue médicaments commun par laboratoire (sans quantités/lots), détection et fusion des doublons code-barres, sauvegarde auto rotative (5 fichiers max), rapports PDF multi-mouvements et onglet À propos."
+  "notes": "Accès libre 3 mois (90 jours) avec clé test enregistrée dans Firebase (révocable/modifiable), demande de licence par SMS depuis Réglages et après expiration, déconnexion automatique à échéance."
 }

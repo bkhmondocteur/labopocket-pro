@@ -41,8 +41,20 @@
         <img src="./assets/logo.png" alt="Logo LaboPocket Pro" class="license-logo" />
         <div>
           <h1 class="license-title">LaboPocket <span class="brand-pro">Pro</span></h1>
-          <p class="license-subtitle">Activation par licence</p>
+          <p class="license-subtitle">Essai gratuit 3 mois ou Clé de licence</p>
         </div>
+      </div>
+
+      <div id="lic-expired-banner" class="hidden" style="padding:0.85rem;border-radius:12px;background:#FEF3C7;border:1.5px solid #F59E0B;">
+        <div style="font-weight:800;color:#92400E;font-size:0.9rem;margin-bottom:0.25rem;" id="lic-expired-title">
+          Période gratuite expirée
+        </div>
+        <div style="font-size:0.8rem;color:#78350F;margin-bottom:0.65rem;" id="lic-expired-desc">
+          Vos données locales restent conservées. Demandez une nouvelle clé de licence par SMS, puis saisissez-la ci-dessous.
+        </div>
+        <button type="button" class="btn btn-gold btn-sm" id="btn-lic-expired-sms" style="width:100%;background:#D97706;">
+          Demander une nouvelle clé de licence (SMS)
+        </button>
       </div>
 
       <form id="form-license-activation" class="license-form">
@@ -52,19 +64,34 @@
         </div>
 
         <div class="form-group">
-          <label for="lic-delegate">Nom complet du Délégué médical *</label>
-          <input type="text" id="lic-delegate" required placeholder="Ex : Dr. Sami Ben Mansour" autocomplete="name" />
+          <label for="lic-delegate">Nom et Prénom du Délégué médical *</label>
+          <input type="text" id="lic-delegate" required placeholder="Ex : Sami Ben Mansour" autocomplete="name" />
         </div>
 
         <div class="form-group">
-          <label for="lic-key">Clé de licence *</label>
-          <input type="text" id="lic-key" required placeholder="LBP-XXXX-YYYY-ZZZZ-WWWW" spellcheck="false" autocomplete="off" style="text-transform:uppercase;font-family:monospace;letter-spacing:1px;" />
+          <label for="lic-phone">Numéro de téléphone *</label>
+          <input type="tel" id="lic-phone" required placeholder="Ex : +216 50 123 456" autocomplete="tel" />
+        </div>
+
+        <button type="button" class="btn btn-navy btn-lg" id="btn-activate-trial" style="width:100%;background:linear-gradient(135deg,#0D9488 0%,#0F766E 100%);">
+          Activer l'accès gratuit (3 mois)
+        </button>
+
+        <div style="display:flex;align-items:center;gap:0.6rem;margin:0.15rem 0;">
+          <span style="flex:1;height:1px;background:var(--border);"></span>
+          <span style="font-size:0.76rem;font-weight:700;color:var(--text-muted);">OU avec une clé de licence</span>
+          <span style="flex:1;height:1px;background:var(--border);"></span>
+        </div>
+
+        <div class="form-group">
+          <label for="lic-key">Clé de licence</label>
+          <input type="text" id="lic-key" placeholder="LBP-XXXX-YYYY-ZZZZ-WWWW" spellcheck="false" autocomplete="off" style="text-transform:uppercase;font-family:monospace;letter-spacing:1px;" />
         </div>
 
         <div id="lic-error-msg" class="license-error hidden"></div>
 
-        <button type="submit" class="btn btn-gold btn-lg" style="width:100%;">
-          Activer LaboPocket Pro
+        <button type="submit" class="btn btn-gold btn-lg" id="btn-activate-key" style="width:100%;">
+          Activer avec ma clé de licence
         </button>
       </form>
     </div>
@@ -899,6 +926,7 @@
           </div>
 
           <div class="modal-footer">
+            <button type="button" class="btn btn-outline btn-sm" id="btn-request-license-sms">Demander une licence (SMS)</button>
             <button type="button" class="btn btn-danger-outline btn-sm" id="btn-revoke-license">Changer de licence</button>
             <button type="submit" class="btn btn-gold">Enregistrer le profil</button>
           </div>
@@ -1097,6 +1125,9 @@
               </button>
               <button type="button" class="btn btn-gold btn-sm" id="btn-perform-update">
                 Mettre à jour
+              </button>
+              <button type="button" class="btn btn-outline btn-sm" id="btn-about-request-sms">
+                Demander licence (SMS)
               </button>
               <a class="btn btn-outline btn-sm" id="btn-download-apk" href="https://bkhmondocteur.github.io/labopocket-pro/downloads/LaboPocket-Pro.apk" target="_blank" rel="noopener" download="LaboPocket-Pro.apk">
                 Télécharger APK

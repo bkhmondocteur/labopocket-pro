@@ -240,8 +240,20 @@
             <input type="text" id="kg-lab" required placeholder="Ex : Laboratoires GALPHARMA" />
           </div>
           <div class="form-group">
-            <label for="kg-delegate">Nom complet du Délégué médical *</label>
-            <input type="text" id="kg-delegate" required placeholder="Ex : Dr. Sami Ben Mansour" />
+            <label for="kg-delegate">Nom et Prénom du Délégué médical *</label>
+            <input type="text" id="kg-delegate" required placeholder="Ex : Sami Ben Mansour" />
+          </div>
+          <div class="form-group">
+            <label for="kg-phone">Téléphone (optionnel)</label>
+            <input type="tel" id="kg-phone" placeholder="Ex : +216 50 123 456" />
+          </div>
+          <div class="form-group">
+            <label for="kg-duration">Validité</label>
+            <select id="kg-duration" style="padding:0.72rem 0.85rem;border-radius:10px;border:1.5px solid var(--border);background:#091224;color:#FFFFFF;">
+              <option value="lifetime">Illimitée (À vie)</option>
+              <option value="365" selected>1 an (365 jours)</option>
+              <option value="90">Essai 3 mois (90 jours)</option>
+            </select>
           </div>
         </div>
         <button type="submit" class="btn btn-gold" id="btn-kg-generate">Générer la Clé de Licence</button>
@@ -255,6 +267,19 @@
           <button type="button" class="btn btn-outline" id="btn-kg-whatsapp">Partager WhatsApp</button>
           <button type="button" class="btn btn-outline" id="btn-kg-email">Envoyer par Email</button>
         </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.75rem;flex-wrap:wrap;gap:0.5rem;">
+        <h2 style="margin:0;">Registre Firebase (Essais 3 mois &amp; Licences)</h2>
+        <div style="display:flex;gap:0.45rem;align-items:center;">
+          <input type="password" id="kg-fb-secret" placeholder="Secret / Token Firebase (optionnel)" style="padding:0.45rem 0.7rem;border-radius:8px;border:1px solid var(--border);background:#091224;color:#FFF;font-size:0.8rem;" />
+          <button type="button" class="btn btn-ok" id="btn-kg-fb-sync">Actualiser Firebase</button>
+        </div>
+      </div>
+      <div id="kg-fb-list" class="history-list">
+        <div style="color:var(--muted);font-size:0.85rem;">Cliquez sur « Actualiser Firebase » pour lister, modifier la date ou révoquer les licences d’essai 3 mois enregistrées dans <code>docpocket_licenses_registry</code>.</div>
       </div>
     </section>
 
@@ -476,16 +501,24 @@
         e.preventDefault();
         const labName = document.getElementById('kg-lab').value.trim().replace(/\s+/g, ' ');
         const delegateName = document.getElementById('kg-delegate').value.trim().replace(/\s+/g, ' ');
+        const phone = document.getElementById('kg-phone')?.value.trim() || '';
+        const duration = document.getElementById('kg-duration')?.value || '365';
         if (!labName || !delegateName) {
           toast('Veuillez saisir le laboratoire et le délégué médical.');
           return;
         }
 
         const key = await computeLicenseKey(labName, delegateName);
-        lastGenerated = { labName, delegateName, key, createdAt: new Date().toISOString() };
+        let expiryDate = '';
+        if (duration !== 'lifetime') {
+          const d = new Date();
+          d.setUTCDate(d.getUTCDate() + Number(duration));
+          expiryDate = d.toISOString().slice(0, 10);
+        }
+        lastGenerated = { labName, delegateName, phone, duration, expiryDate, key, createdAt: new Date().toISOString() };
 
         document.getElementById('kg-preview-identity').innerHTML =
-          `<strong>Laboratoire :</strong> ${esc(labName)} &nbsp;|&nbsp; <strong>Délégué médical :</strong> ${esc(delegateName)}`;
+          `<strong>Laboratoire :</strong> ${esc(labName)} &nbsp;|&nbsp; <strong>Délégué :</strong> ${esc(delegateName)}${expiryDate ? ` &nbsp;|&nbsp; <strong>Échéance :</strong> ${esc(expiryDate)}` : ' &nbsp;|&nbsp; <strong>Illimitée</strong>'}`;
         document.getElementById('kg-key-output').textContent = key;
         document.getElementById('kg-result').classList.add('visible');
 
@@ -493,7 +526,133 @@
         history.unshift(lastGenerated);
         saveHistory(history);
         renderHistory();
+        await pushKeyToFirebase(lastGenerated);
         toast('Clé de licence générée !');
+      });
+
+      const RTDB_URL = 'https://docpocket-rdv-default-rtdb.europe-west1.firebasedatabase.app/docpocket_licenses_registry';
+      const FB_SECRET_KEY = 'labopocket_kg_fb_secret';
+      const secretInput = document.getElementById('kg-fb-secret');
+      if (secretInput) {
+        secretInput.value = localStorage.getItem(FB_SECRET_KEY) || '';
+        secretInput.addEventListener('change', () => localStorage.setItem(FB_SECRET_KEY, secretInput.value.trim()));
+      }
+
+      function fbQueryAuth() {
+        const s = (secretInput?.value || '').trim();
+        return s ? `?auth=${encodeURIComponent(s)}` : '';
+      }
+
+      async function pushKeyToFirebase(rec) {
+        try {
+          const cleanId = rec.key.replace(/[^a-zA-Z0-9]/g, '_');
+          const res = await fetch(`${RTDB_URL}/${cleanId}.json${fbQueryAuth()}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              id: `lic_lbp_${cleanId}`,
+              app: 'LaboPocket Pro',
+              key: rec.key,
+              doctorName: `${rec.labName} — ${rec.delegateName}`,
+              laboratoireNom: rec.labName,
+              delegueNom: rec.delegateName,
+              phone: rec.phone || '',
+              plan: rec.duration === '90' ? 'GRATUIT' : 'PRO',
+              duration: String(rec.duration || 'lifetime'),
+              expiryDate: rec.expiryDate || '',
+              status: 'active',
+              createdAt: rec.createdAt,
+              lastUpdated: new Date().toISOString(),
+              revokedAt: null
+            })
+          });
+          return res.ok;
+        } catch (e) {
+          return false;
+        }
+      }
+
+      async function loadFirebaseRegistry() {
+        const container = document.getElementById('kg-fb-list');
+        if (!container) return;
+        container.innerHTML = '<div style="color:var(--muted);">Chargement depuis Firebase…</div>';
+        try {
+          const res = await fetch(`${RTDB_URL}.json${fbQueryAuth()}`, { cache: 'no-store' });
+          if (!res.ok) {
+            container.innerHTML = `<div style="color:#FCA5A5;">Erreur Firebase HTTP ${res.status}. Vérifiez le Secret/Token Firebase ci-dessus ou les règles RTDB.</div>`;
+            return;
+          }
+          const data = (await res.json()) || {};
+          const items = Object.values(data)
+            .filter((x) => x && x.app === 'LaboPocket Pro' && x.key)
+            .sort((a, b) => new Date(b.lastUpdated || b.createdAt || 0) - new Date(a.lastUpdated || a.createdAt || 0));
+
+          if (items.length === 0) {
+            container.innerHTML = '<div style="color:var(--muted);font-size:0.85rem;">Aucune licence LaboPocket Pro enregistrée dans Firebase.</div>';
+            return;
+          }
+
+          container.innerHTML = items
+            .map((item) => {
+              const revoked = String(item.status || 'active').toLowerCase() === 'revoked';
+              return `
+              <div class="history-item">
+                <div class="history-meta">
+                  <strong>${esc(item.doctorName || item.key)} ${revoked ? '<span style="color:#FCA5A5;">(RÉVOQUÉE)</span>' : '<span style="color:#86EFAC;">(ACTIVE)</span>'}</strong>
+                  <span>${esc(item.plan || 'PRO')} • Tél : ${esc(item.phone || '—')} • Échéance : ${esc(item.expiryDate || 'Illimitée')}</span>
+                </div>
+                <div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;">
+                  <span class="history-key">${esc(item.key)}</span>
+                  <button type="button" class="btn btn-outline" data-fb-extend="${esc(item.key)}">+30j</button>
+                  <button type="button" class="btn ${revoked ? 'btn-ok' : 'btn-danger'}" data-fb-toggle="${esc(item.key)}" data-fb-status="${esc(item.status || 'active')}">${revoked ? 'Réactiver' : 'Révoquer'}</button>
+                </div>
+              </div>`;
+            })
+            .join('');
+        } catch (err) {
+          container.innerHTML = `<div style="color:#FCA5A5;">Erreur réseau : ${esc(err.message)}</div>`;
+        }
+      }
+
+      document.getElementById('btn-kg-fb-sync')?.addEventListener('click', loadFirebaseRegistry);
+      document.getElementById('kg-fb-list')?.addEventListener('click', async (e) => {
+        const extBtn = e.target.closest('[data-fb-extend]');
+        const togBtn = e.target.closest('[data-fb-toggle]');
+        try {
+          if (extBtn) {
+            const key = extBtn.dataset.fbExtend;
+            const cleanId = key.replace(/[^a-zA-Z0-9]/g, '_');
+            const newDate = prompt('Nouvelle date d’expiration (AAAA-MM-JJ) :', new Date(Date.now() + 90 * 86400000).toISOString().slice(0, 10));
+            if (!newDate) return;
+            const r = await fetch(`${RTDB_URL}/${cleanId}.json${fbQueryAuth()}`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ expiryDate: newDate.trim(), status: 'active', lastUpdated: new Date().toISOString() })
+            });
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            toast(`Échéance mise à jour au ${newDate.trim()}.`);
+            await loadFirebaseRegistry();
+          } else if (togBtn) {
+            const key = togBtn.dataset.fbToggle;
+            const cur = String(togBtn.dataset.fbStatus || 'active').toLowerCase();
+            const next = cur === 'revoked' ? 'active' : 'revoked';
+            const cleanId = key.replace(/[^a-zA-Z0-9]/g, '_');
+            const r = await fetch(`${RTDB_URL}/${cleanId}.json${fbQueryAuth()}`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                status: next,
+                revokedAt: next === 'revoked' ? new Date().toISOString() : null,
+                lastUpdated: new Date().toISOString()
+              })
+            });
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            toast(next === 'revoked' ? 'Licence révoquée sur Firebase.' : 'Licence réactivée sur Firebase.');
+            await loadFirebaseRegistry();
+          }
+        } catch (err) {
+          toast(`Erreur Firebase : ${err.message}`);
+        }
       });
 
       document.getElementById('btn-kg-copy').addEventListener('click', async () => {
