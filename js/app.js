@@ -5,8 +5,8 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '1.5.0';
-  const APP_VERSION_CODE = 15;
+  const APP_VERSION = '1.5.1';
+  const APP_VERSION_CODE = 16;
   const REMOTE_VERSION_URL = 'https://bkhmondocteur.github.io/labopocket-pro/version.json';
   const DEFAULT_APK_URL = 'https://bkhmondocteur.github.io/labopocket-pro/downloads/LaboPocket-Pro.apk';
 

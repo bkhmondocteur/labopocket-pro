@@ -1,9 +1,9 @@
 {
   "app": "LaboPocket Pro",
-  "version": "1.5.0",
-  "versionCode": 15,
+  "version": "1.5.1",
+  "versionCode": 16,
   "buildDate": "2026-12-30",
   "apkUrl": "https://bkhmondocteur.github.io/labopocket-pro/downloads/LaboPocket-Pro.apk",
   "repoUrl": "https://github.com/bkhmondocteur/labopocket-pro",
-  "notes": "Connexion sans adresse e-mail (Laboratoire + Nom & Prénom + Numéro d'ordre), cloisonnement hermétique par délégué/laboratoire, ID délégué enregistré dans Firebase RTDB à l'essai gratuit avec contrôle complet (révoquer, effacer, renouveler) et Cloud sans e-mail."
+  "notes": "Serveur Cloud Firebase (labopocket-pro-tn) pré-configuré avec authentification Anonyme sans e-mail, règles Firestore déployées, essai gratuit 3 mois Firebase RTDB et cloisonnement hermétique par laboratoire, nom et numéro d'ordre."
 }

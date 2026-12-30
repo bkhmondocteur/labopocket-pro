@@ -34,6 +34,15 @@ const DEFAULT_PROFILE = {
   signatureBase64: ''
 };
 
+const DEFAULT_FIREBASE_CONFIG = {
+  apiKey: 'AIzaSyAipudCCmIfTqBoCc7ooWCHhWCHf0qY1oE',
+  authDomain: 'labopocket-pro-tn.firebaseapp.com',
+  projectId: 'labopocket-pro-tn',
+  storageBucket: 'labopocket-pro-tn.firebasestorage.app',
+  messagingSenderId: '736237815577',
+  appId: '1:736237815577:web:12d7a4cfdd4a92c8f9e788'
+};
+
 class LaboDB {
   constructor() {
     this.db = null;
@@ -1682,8 +1691,17 @@ class LaboDB {
 
   async _initFirebaseFromMeta() {
     const cfgEntry = await this.getById(STORES.META, 'firebase_config');
-    if (cfgEntry && cfgEntry.value) {
-      await this.configureFirebase(cfgEntry.value, cfgEntry.laboratoireId || this.laboratoireId, false);
+    const cfg = cfgEntry && cfgEntry.value ? cfgEntry.value : DEFAULT_FIREBASE_CONFIG;
+    const labId = (cfgEntry && cfgEntry.laboratoireId) || this.laboratoireId;
+    if (cfg && typeof firebase !== 'undefined') {
+      try {
+        await this.configureFirebase(cfg, labId, false);
+        if (!this.currentUser && navigator.onLine) {
+          await this.signInAnonymouslyFirebase();
+        }
+      } catch (e) {
+        // Ne bloque jamais l'utilisation hors-ligne
+      }
     }
   }
 

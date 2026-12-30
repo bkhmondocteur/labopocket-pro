@@ -3,7 +3,7 @@
  * Gère le cache applicatif complet et la disponibilité hors-ligne des ressources critiques.
  */
 
-const CACHE_NAME = 'labopocket-pro-v1.5.0';
+const CACHE_NAME = 'labopocket-pro-v1.5.1';
 
 const LOCAL_ASSETS = [
   './',
