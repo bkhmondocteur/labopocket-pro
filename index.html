@@ -68,9 +68,15 @@
           <input type="text" id="lic-delegate" required placeholder="Ex : Sami Ben Mansour" autocomplete="name" />
         </div>
 
-        <div class="form-group">
-          <label for="lic-phone">Numéro de téléphone *</label>
-          <input type="tel" id="lic-phone" required placeholder="Ex : +216 50 123 456" autocomplete="tel" />
+        <div class="form-grid-2">
+          <div class="form-group">
+            <label for="lic-order">Numéro d'ordre / Matricule *</label>
+            <input type="text" id="lic-order" required placeholder="Ex : DLG-1042" autocomplete="off" style="text-transform:uppercase;" />
+          </div>
+          <div class="form-group">
+            <label for="lic-phone">Téléphone (optionnel)</label>
+            <input type="tel" id="lic-phone" placeholder="Ex : +216 50 123 456" autocomplete="tel" />
+          </div>
         </div>
 
         <button type="button" class="btn btn-navy btn-lg" id="btn-activate-trial" style="width:100%;background:linear-gradient(135deg,#0D9488 0%,#0F766E 100%);">
@@ -887,18 +893,18 @@
           <div class="form-grid-2">
             <div class="form-group">
               <label for="prof-nom">Nom complet du délégué *</label>
-              <input type="text" id="prof-nom" required />
+              <input type="text" id="prof-nom" required readonly />
             </div>
             <div class="form-group">
-              <label for="prof-matricule">Matricule *</label>
-              <input type="text" id="prof-matricule" required />
+              <label for="prof-matricule">Numéro d'ordre / Matricule *</label>
+              <input type="text" id="prof-matricule" required readonly />
             </div>
           </div>
 
           <div class="form-grid-2">
             <div class="form-group">
               <label for="prof-labo">Nom du Laboratoire *</label>
-              <input type="text" id="prof-labo" required />
+              <input type="text" id="prof-labo" required readonly />
             </div>
             <div class="form-group">
               <label for="prof-zone">Zone géographique / Secteur</label>
@@ -906,15 +912,9 @@
             </div>
           </div>
 
-          <div class="form-grid-2">
-            <div class="form-group">
-              <label for="prof-tel">Téléphone</label>
-              <input type="tel" id="prof-tel" />
-            </div>
-            <div class="form-group">
-              <label for="prof-email">Email professionnel</label>
-              <input type="email" id="prof-email" />
-            </div>
+          <div class="form-group">
+            <label for="prof-tel">Téléphone</label>
+            <input type="tel" id="prof-tel" placeholder="Ex : +216 50 123 456" />
           </div>
 
           <div class="form-group">
@@ -1140,29 +1140,22 @@
         <div class="profile-tab-panel hidden" data-panel="cloud">
           <div id="firebase-auth-status-box" class="cloud-status-box"></div>
 
+          <div class="cloud-status-box" style="margin-bottom:0.75rem;">
+            <strong>Connexion sans adresse e-mail</strong> — Le délégué s'authentifie directement avec son nom, laboratoire et numéro d'ordre. Les données Cloud sont isolées par laboratoire et par identifiant délégué.
+          </div>
+
           <div class="form-group">
             <label for="fb-config-json">Configuration Firebase (JSON `firebaseConfig`)</label>
             <textarea id="fb-config-json" rows="4" placeholder='{"apiKey":"...","authDomain":"...","projectId":"..."}'></textarea>
           </div>
 
-          <div class="form-grid-3">
-            <div class="form-group">
-              <label for="fb-lab-id">ID Laboratoire (`laboratoireId`)</label>
-              <input type="text" id="fb-lab-id" placeholder="Ex : mon-laboratoire" />
-            </div>
-            <div class="form-group">
-              <label for="fb-auth-email">Email Délégué</label>
-              <input type="email" id="fb-auth-email" placeholder="delegue@labo.com" />
-            </div>
-            <div class="form-group">
-              <label for="fb-auth-password">Mot de passe</label>
-              <input type="password" id="fb-auth-password" placeholder="••••••••" />
-            </div>
+          <div class="form-group">
+            <label for="fb-lab-id">ID Laboratoire (`laboratoireId`)</label>
+            <input type="text" id="fb-lab-id" placeholder="Ex : mon-laboratoire" />
           </div>
 
           <div class="cloud-btn-row">
-            <button type="button" class="btn btn-navy btn-sm" id="btn-fb-save-connect">Connecter &amp; Authentifier</button>
-            <button type="button" class="btn btn-gold btn-sm" id="btn-fb-register">Créer compte délégué</button>
+            <button type="button" class="btn btn-navy btn-sm" id="btn-fb-save-connect">Connecter au Cloud (sans e-mail)</button>
             <button type="button" class="btn btn-outline btn-sm" id="btn-fb-sync-now">Forcer synchronisation</button>
             <button type="button" class="btn btn-danger-outline btn-sm" id="btn-fb-signout">Déconnecter Cloud</button>
           </div>

@@ -148,6 +148,10 @@
     return String(value || '').trim().replace(/\s+/g, ' ');
   }
 
+  function formatDisplayOrder(value) {
+    return String(value || '').trim().replace(/\s+/g, ' ').toUpperCase();
+  }
+
   function normalizePhone(value) {
     return String(value || '').trim().replace(/\s+/g, ' ');
   }
@@ -234,10 +238,13 @@
     return Math.max(0, Math.ceil(diff / (1000 * 60 * 60 * 24)));
   }
 
-  async function computeLicenseKey(labName, delegateName) {
+  async function computeLicenseKey(labName, delegateName, orderNumber = '') {
     const cleanLab = normalizeText(labName);
     const cleanDelegate = normalizeText(delegateName);
-    const raw = `${cleanLab}|${cleanDelegate}|${LICENSE_SALT}`;
+    const cleanOrder = normalizeText(orderNumber);
+    const raw = cleanOrder
+      ? `${cleanLab}|${cleanDelegate}|${cleanOrder}|${LICENSE_SALT}`
+      : `${cleanLab}|${cleanDelegate}|${LICENSE_SALT}`;
     const digest = await sha256Hex(raw);
     return `LBP-${digest.slice(0, 4)}-${digest.slice(4, 8)}-${digest.slice(8, 12)}-${digest.slice(12, 16)}`;
   }
@@ -249,13 +256,15 @@
     return `LBP-${digest.slice(0, 4)}-${digest.slice(4, 8)}-${digest.slice(8, 12)}-${digest.slice(12, 16)}`;
   }
 
-  function saveLastIdentity({ laboratoireNom, delegueNom, telephone, licenseKey, expiresAt, reason }) {
+  function saveLastIdentity({ laboratoireNom, delegueNom, orderNumber, delegueId, telephone, licenseKey, expiresAt, reason }) {
     try {
       localStorage.setItem(
         LAST_IDENTITY_KEY,
         JSON.stringify({
           laboratoireNom: formatDisplayLab(laboratoireNom),
           delegueNom: formatDisplayDelegate(delegueNom),
+          orderNumber: formatDisplayOrder(orderNumber),
+          delegueId: delegueId || '',
           telephone: normalizePhone(telephone),
           licenseKey: licenseKey || '',
           expiresAt: expiresAt || '',
@@ -291,6 +300,15 @@
     if (!tenantId) return;
     try {
       localStorage.setItem(`${TRIAL_GUARD_PREFIX}${tenantId}`, JSON.stringify(data));
+    } catch (e) {
+      // Ignore storage error
+    }
+  }
+
+  function clearLocalTrialGuard(tenantId) {
+    if (!tenantId) return;
+    try {
+      localStorage.removeItem(`${TRIAL_GUARD_PREFIX}${tenantId}`);
     } catch (e) {
       // Ignore storage error
     }
@@ -341,24 +359,29 @@
 
   /**
    * Active un accès libre de 3 mois (90 jours) avec enregistrement dans Firebase RTDB.
+   * Identité hermétique basée sur (Laboratoire, Nom & Prénom, Numéro d'ordre).
    */
-  async function activateFreeTrial(labName, delegateName, phone) {
+  async function activateFreeTrial(labName, delegateName, orderNumber, phone = '') {
     const cleanLabDisplay = formatDisplayLab(labName);
     const cleanDelDisplay = formatDisplayDelegate(delegateName);
+    const cleanOrderDisplay = formatDisplayOrder(orderNumber);
     const cleanPhone = normalizePhone(phone);
 
-    if (!cleanLabDisplay || !cleanDelDisplay) {
-      return { valid: false, reason: 'Veuillez saisir le nom du laboratoire et votre nom et prénom.' };
+    if (!cleanLabDisplay || !cleanDelDisplay || !cleanOrderDisplay) {
+      return {
+        valid: false,
+        reason: 'Veuillez saisir le nom du laboratoire, votre nom et prénom ainsi que votre numéro d’ordre.'
+      };
     }
-    if (!isValidPhone(cleanPhone)) {
-      return { valid: false, reason: 'Veuillez saisir un numéro de téléphone valide (au moins 6 chiffres).' };
+    if (cleanPhone && !isValidPhone(cleanPhone)) {
+      return { valid: false, reason: 'Numéro de téléphone invalide (au moins 6 chiffres si renseigné).' };
     }
 
-    const identity = await getTenantIdentity(cleanLabDisplay, cleanDelDisplay);
+    const identity = await getTenantIdentity(cleanLabDisplay, cleanDelDisplay, cleanOrderDisplay);
     const trialKey = trialKeyForTenant(identity.tenantId);
     const localGuard = getLocalTrialGuard(identity.tenantId);
 
-    // 1. Vérifier d'abord sur Firebase si une fiche existe déjà (prolongation, modification ou révocation par l'admin)
+    // 1. Vérifier d'abord sur Firebase si une fiche existe déjà (renouvellement, modification ou révocation par l'admin)
     const remoteRes = await fetchRegistryEntry(trialKey);
     if (remoteRes.ok && remoteRes.data) {
       const rec = remoteRes.data;
@@ -372,6 +395,8 @@
         status,
         expiryDate,
         expiresAt,
+        orderNumber: cleanOrderDisplay,
+        delegueId: identity.delegueId,
         phone: cleanPhone || rec.phone || '',
         syncedToFirebase: true,
         updatedAt: new Date().toISOString()
@@ -381,7 +406,9 @@
         saveLastIdentity({
           laboratoireNom: cleanLabDisplay,
           delegueNom: cleanDelDisplay,
-          telephone: cleanPhone,
+          orderNumber: cleanOrderDisplay,
+          delegueId: identity.delegueId,
+          telephone: cleanPhone || rec.phone || '',
           licenseKey: trialKey,
           expiresAt,
           reason: 'revoked'
@@ -398,7 +425,9 @@
         saveLastIdentity({
           laboratoireNom: cleanLabDisplay,
           delegueNom: cleanDelDisplay,
-          telephone: cleanPhone,
+          orderNumber: cleanOrderDisplay,
+          delegueId: identity.delegueId,
+          telephone: cleanPhone || rec.phone || '',
           licenseKey: trialKey,
           expiresAt,
           reason: 'expired'
@@ -413,7 +442,9 @@
       const license = {
         laboratoireNom: cleanLabDisplay,
         delegueNom: cleanDelDisplay,
-        telephone: cleanPhone,
+        orderNumber: cleanOrderDisplay,
+        delegueId: identity.delegueId,
+        telephone: cleanPhone || rec.phone || '',
         licenseKey: trialKey,
         tenantId: identity.tenantId,
         isTrial: true,
@@ -435,7 +466,9 @@
         saveLastIdentity({
           laboratoireNom: cleanLabDisplay,
           delegueNom: cleanDelDisplay,
-          telephone: cleanPhone,
+          orderNumber: cleanOrderDisplay,
+          delegueId: identity.delegueId,
+          telephone: cleanPhone || localGuard.phone || '',
           licenseKey: trialKey,
           expiresAt: localGuard.expiresAt,
           reason: 'revoked'
@@ -452,7 +485,9 @@
         saveLastIdentity({
           laboratoireNom: cleanLabDisplay,
           delegueNom: cleanDelDisplay,
-          telephone: cleanPhone,
+          orderNumber: cleanOrderDisplay,
+          delegueId: identity.delegueId,
+          telephone: cleanPhone || localGuard.phone || '',
           licenseKey: trialKey,
           expiresAt: localGuard.expiresAt,
           reason: 'expired'
@@ -465,7 +500,7 @@
       }
     }
 
-    // 3. Créer la nouvelle clé d'essai de 3 mois (90 jours) et l'enregistrer sur Firebase
+    // 3. Créer la nouvelle clé d'essai de 3 mois (90 jours) et enregistrer l'ID délégué sur Firebase
     const term = localGuard?.expiryDate && parseExpiryUtc(localGuard.expiryDate)
       ? { expiryDate: localGuard.expiryDate, expiresAt: localGuard.expiresAt }
       : computeTrialExpiry(TRIAL_DURATION_DAYS);
@@ -473,10 +508,12 @@
     const nowIso = new Date().toISOString();
     const firebasePayload = {
       id: `trial_lbp_${identity.tenantId}`,
+      delegueId: identity.delegueId,
+      tenantId: identity.tenantId,
       app: 'LaboPocket Pro',
       key: trialKey,
-      doctorName: `${cleanLabDisplay} — ${cleanDelDisplay}`,
-      orderNumber: identity.tenantId,
+      doctorName: `${cleanLabDisplay} — ${cleanDelDisplay} (N° ${cleanOrderDisplay})`,
+      orderNumber: cleanOrderDisplay,
       laboratoireNom: cleanLabDisplay,
       delegueNom: cleanDelDisplay,
       phone: cleanPhone,
@@ -489,7 +526,7 @@
       status: 'active',
       createdAt: nowIso,
       lastUpdated: nowIso,
-      notes: 'GRATUIT — Essai 3 mois (90 jours) • LaboPocket Pro',
+      notes: `GRATUIT — Essai 3 mois (90 jours) • ID ${identity.delegueId} • N° Ordre ${cleanOrderDisplay}`,
       revokedAt: null
     };
 
@@ -500,6 +537,8 @@
       status: 'active',
       expiryDate: term.expiryDate,
       expiresAt: term.expiresAt,
+      orderNumber: cleanOrderDisplay,
+      delegueId: identity.delegueId,
       phone: cleanPhone,
       syncedToFirebase: Boolean(putRes.ok),
       updatedAt: nowIso
@@ -508,6 +547,8 @@
     const license = {
       laboratoireNom: cleanLabDisplay,
       delegueNom: cleanDelDisplay,
+      orderNumber: cleanOrderDisplay,
+      delegueId: identity.delegueId,
       telephone: cleanPhone,
       licenseKey: trialKey,
       tenantId: identity.tenantId,
@@ -530,14 +571,18 @@
   /**
    * Vérifie une clé de licence complète (LBP-...) ou une clé d'essai (GRATUIT-LBP-...).
    */
-  async function verifyLicense(labName, delegateName, providedKey, { checkRemote = false, phone = '' } = {}) {
+  async function verifyLicense(labName, delegateName, providedKey, { checkRemote = false, phone = '', orderNumber = '' } = {}) {
     const cleanLabDisplay = formatDisplayLab(labName);
     const cleanDelDisplay = formatDisplayDelegate(delegateName);
+    const cleanOrderDisplay = formatDisplayOrder(orderNumber);
     const cleanKey = normalizeKeyInput(providedKey);
     const cleanPhone = normalizePhone(phone);
 
-    if (!cleanLabDisplay || !cleanDelDisplay) {
-      return { valid: false, reason: 'Veuillez renseigner le nom du laboratoire et votre nom et prénom.' };
+    if (!cleanLabDisplay || !cleanDelDisplay || !cleanOrderDisplay) {
+      return {
+        valid: false,
+        reason: 'Veuillez renseigner le nom du laboratoire, votre nom et prénom ainsi que votre numéro d’ordre.'
+      };
     }
     if (!isValidFormat(cleanKey)) {
       return {
@@ -546,19 +591,18 @@
       };
     }
 
-    const identity = await getTenantIdentity(cleanLabDisplay, cleanDelDisplay);
+    const identity = await getTenantIdentity(cleanLabDisplay, cleanDelDisplay, cleanOrderDisplay);
 
     if (cleanKey.startsWith('GRATUIT-LBP-')) {
       const expectedTrialKey = trialKeyForTenant(identity.tenantId);
       if (cleanKey !== expectedTrialKey) {
         return {
           valid: false,
-          reason: 'Cette clé d’essai ne correspond pas à ce laboratoire et ce délégué.'
+          reason: 'Cette clé d’essai ne correspond pas à ce laboratoire, ce délégué et ce numéro d’ordre.'
         };
       }
       if (checkRemote) {
-        const res = await activateFreeTrial(cleanLabDisplay, cleanDelDisplay, cleanPhone || getLocalTrialGuard(identity.tenantId)?.phone || '00000000');
-        return res;
+        return activateFreeTrial(cleanLabDisplay, cleanDelDisplay, cleanOrderDisplay, cleanPhone || getLocalTrialGuard(identity.tenantId)?.phone || '');
       }
       const guard = getLocalTrialGuard(identity.tenantId);
       return {
@@ -566,6 +610,8 @@
         license: {
           laboratoireNom: cleanLabDisplay,
           delegueNom: cleanDelDisplay,
+          orderNumber: cleanOrderDisplay,
+          delegueId: identity.delegueId,
           telephone: cleanPhone || guard?.phone || '',
           licenseKey: cleanKey,
           tenantId: identity.tenantId,
@@ -574,24 +620,28 @@
           expiryDate: guard?.expiryDate || '',
           expiresAt: guard?.expiresAt || '',
           status: guard?.status || 'active',
+          syncedToFirebase: Boolean(guard?.syncedToFirebase),
           activatedAt: new Date().toISOString()
         }
       };
     }
 
-    const expected = await computeLicenseKey(cleanLabDisplay, cleanDelDisplay);
+    const expectedWithOrder = await computeLicenseKey(cleanLabDisplay, cleanDelDisplay, cleanOrderDisplay);
+    const expectedWithoutOrder = await computeLicenseKey(cleanLabDisplay, cleanDelDisplay, '');
     const expectedLegacy = await computeLegacyKey(cleanLabDisplay, cleanDelDisplay);
-    if (cleanKey !== expected && cleanKey !== expectedLegacy) {
+    if (cleanKey !== expectedWithOrder && cleanKey !== expectedWithoutOrder && cleanKey !== expectedLegacy) {
       return {
         valid: false,
-        reason: 'Clé de licence incorrecte pour ce laboratoire et ce délégué médical.'
+        reason: 'Clé de licence incorrecte pour ce laboratoire, ce délégué médical et ce numéro d’ordre.'
       };
     }
 
     let remoteMeta = {};
+    let syncedFlag = false;
     if (checkRemote) {
       const remoteRes = await fetchRegistryEntry(cleanKey);
       if (remoteRes.ok && remoteRes.data) {
+        syncedFlag = true;
         const r = remoteRes.data;
         const st = String(r.status || 'active').toLowerCase();
         const parsedExp = parseExpiryUtc(r.expiryDate);
@@ -622,6 +672,8 @@
     const license = {
       laboratoireNom: cleanLabDisplay,
       delegueNom: cleanDelDisplay,
+      orderNumber: cleanOrderDisplay,
+      delegueId: identity.delegueId,
       telephone: cleanPhone,
       licenseKey: cleanKey,
       tenantId: identity.tenantId,
@@ -630,6 +682,7 @@
       expiryDate: remoteMeta.expiryDate || '',
       expiresAt: remoteMeta.expiresAt || '',
       status: remoteMeta.status || 'active',
+      syncedToFirebase: syncedFlag,
       activatedAt: new Date().toISOString()
     };
     saveLastIdentity(license);
@@ -637,7 +690,7 @@
   }
 
   /**
-   * Vérifie la validité locale + distante (Firebase RTDB : révocation ou modification d'échéance)
+   * Vérifie la validité locale + distante (Firebase RTDB : révocation, suppression ou modification d'échéance)
    * de la session active.
    */
   async function checkActiveLicenseRemote(license) {
@@ -659,6 +712,23 @@
 
     // 2. Interroger Firebase si connecté
     const remoteRes = await fetchRegistryEntry(license.licenseKey);
+    if (remoteRes.ok && remoteRes.data === null && license.syncedToFirebase) {
+      // Fiche supprimée explicitement par l'administrateur dans Firebase RTDB
+      if (license.tenantId && license.isTrial) {
+        clearLocalTrialGuard(license.tenantId);
+      }
+      const deletedState = { ...license, reason: 'deleted' };
+      saveLastIdentity(deletedState);
+      return {
+        ok: false,
+        revoked: true,
+        deleted: true,
+        expired: false,
+        license: deletedState,
+        reason: 'Votre fiche d’essai / licence a été effacée sur Firebase par l’administrateur.'
+      };
+    }
+
     if (remoteRes.ok && remoteRes.data) {
       const r = remoteRes.data;
       const status = String(r.status || 'active').toLowerCase();
@@ -682,6 +752,8 @@
           status,
           expiryDate: updated.expiryDate,
           expiresAt: nextExpiresAt,
+          orderNumber: updated.orderNumber || r.orderNumber || '',
+          delegueId: updated.delegueId || r.delegueId || '',
           phone: updated.telephone || r.phone || '',
           syncedToFirebase: true,
           updatedAt: new Date().toISOString()
@@ -745,9 +817,11 @@
       return null;
     }
 
+    const orderNum = parsed.orderNumber || 'DLG-001';
     const check = await verifyLicense(parsed.laboratoireNom, parsed.delegueNom, parsed.licenseKey, {
       checkRemote: false,
-      phone: parsed.telephone || ''
+      phone: parsed.telephone || '',
+      orderNumber: orderNum
     });
     if (!check.valid) return null;
 
@@ -774,19 +848,22 @@
     }
   }
 
-  function buildLicenseSmsMessage({ laboratoireNom, delegueNom, telephone, licenseKey, expiresAt, isExpired = false }) {
+  function buildLicenseSmsMessage({ laboratoireNom, delegueNom, orderNumber, delegueId, telephone, licenseKey, expiresAt, isExpired = false }) {
     const expLabel = expiresAt ? formatExpiryFr(expiresAt) : '—';
     const header = isExpired
       ? 'Bonjour, ma période gratuite LaboPocket Pro est terminée. Je demande une nouvelle clé de licence.'
       : 'Bonjour, je souhaite demander une licence complète LaboPocket Pro.';
-    return [
+    const lines = [
       header,
       `Laboratoire : ${formatDisplayLab(laboratoireNom) || 'NON RENSEIGNÉ'}`,
       `Délégué : ${formatDisplayDelegate(delegueNom) || 'NON RENSEIGNÉ'}`,
-      `Téléphone : ${normalizePhone(telephone) || 'NON RENSEIGNÉ'}`,
-      `Clé actuelle : ${licenseKey || 'Nouvelle demande'}`,
-      `Échéance : ${expLabel}`
-    ].join('\n');
+      `N° d'ordre : ${formatDisplayOrder(orderNumber) || 'NON RENSEIGNÉ'}`
+    ];
+    if (delegueId) lines.push(`ID Délégué : ${delegueId}`);
+    if (normalizePhone(telephone)) lines.push(`Téléphone : ${normalizePhone(telephone)}`);
+    lines.push(`Clé actuelle : ${licenseKey || 'Nouvelle demande'}`);
+    lines.push(`Échéance : ${expLabel}`);
+    return lines.join('\n');
   }
 
   function buildSmsUri(params) {
@@ -804,23 +881,33 @@
   }
 
   /**
-   * Calcule une identité cryptographique cloisonnée pour le couple (Laboratoire, Délégué)
+   * Calcule une identité cryptographique cloisonnée pour le triplet (Laboratoire, Délégué, Numéro d'ordre)
    * et un identifiant unique pour le Laboratoire afin d'empêcher tout mélange de bases locales ou Cloud.
    */
-  async function getTenantIdentity(labName, delegateName) {
+  async function getTenantIdentity(labName, delegateName, orderNumber = '') {
     const cleanLab = normalizeText(labName);
     const cleanDel = normalizeText(delegateName);
+    const cleanOrder = normalizeText(orderNumber);
     const labDigest = await sha256Hex(`LAB_SCOPE|${cleanLab}`);
-    const tenantDigest = await sha256Hex(`TENANT_SCOPE|${cleanLab}|${cleanDel}`);
+    const tenantRaw = cleanOrder
+      ? `TENANT_SCOPE|${cleanLab}|${cleanDel}|${cleanOrder}`
+      : `TENANT_SCOPE|${cleanLab}|${cleanDel}`;
+    const tenantDigest = await sha256Hex(tenantRaw);
+    const legacyDigest = await sha256Hex(`TENANT_SCOPE|${cleanLab}|${cleanDel}`);
     const labHash = labDigest.slice(0, 12).toLowerCase();
     const tenantId = tenantDigest.slice(0, 16).toLowerCase();
+    const legacyTenantId = legacyDigest.slice(0, 16).toLowerCase();
+    const delegueId = `DLG-${tenantId.toUpperCase()}`;
     const labSlug = `${slugifyLab(labName)}-${labHash.slice(0, 6)}`;
     return {
       tenantId,
+      legacyTenantId,
+      delegueId,
       labHash,
       labSlug,
       normalizedLab: cleanLab,
-      normalizedDelegate: cleanDel
+      normalizedDelegate: cleanDel,
+      normalizedOrder: cleanOrder
     };
   }
 
@@ -836,6 +923,7 @@
     formatExpiryFr,
     isValidFormat,
     normalizeText,
+    formatDisplayOrder,
     getTenantIdentity,
     getSavedLicense,
     saveLicense,

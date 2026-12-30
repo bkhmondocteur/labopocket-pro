@@ -39,6 +39,7 @@ class LaboDB {
     this.db = null;
     this.dbName = LEGACY_DB_NAME;
     this.tenantId = '';
+    this.deleguePublicId = '';
     this.activeLicense = null;
     this.fbApp = null;
     this.fbAuth = null;
@@ -96,7 +97,11 @@ class LaboDB {
       throw new Error('Module LaboLicense requis pour le cloisonnement des données.');
     }
 
-    const identity = await window.LaboLicense.getTenantIdentity(license.laboratoireNom, license.delegueNom);
+    const identity = await window.LaboLicense.getTenantIdentity(
+      license.laboratoireNom,
+      license.delegueNom,
+      license.orderNumber || ''
+    );
 
     if (this.db && this.tenantId && this.tenantId !== identity.tenantId) {
       await this.closeSession();
@@ -104,6 +109,7 @@ class LaboDB {
 
     this.activeLicense = license;
     this.tenantId = identity.tenantId;
+    this.deleguePublicId = identity.delegueId || `DLG-${identity.tenantId.toUpperCase()}`;
     this.dbName = `${DB_NAME_PREFIX}${identity.tenantId}`;
     this.laboratoireId = localStorage.getItem(`lp_lab_id_${identity.tenantId}`) || identity.labSlug;
 
@@ -137,6 +143,7 @@ class LaboDB {
       this.db = null;
     }
     this.tenantId = '';
+    this.deleguePublicId = '';
     this.dbName = LEGACY_DB_NAME;
     this.activeLicense = null;
     this.currentUser = null;
@@ -255,7 +262,11 @@ class LaboDB {
 
     const activeLab = labs.find((l) => l.id === activeId);
     const activeLabName = activeLab ? activeLab.nom : license.laboratoireNom;
-    const labIdentity = await window.LaboLicense.getTenantIdentity(activeLabName, license.delegueNom);
+    const labIdentity = await window.LaboLicense.getTenantIdentity(
+      activeLabName,
+      license.delegueNom,
+      license.orderNumber || ''
+    );
     this.laboratoireId = labIdentity.labSlug;
     localStorage.setItem(`lp_lab_id_${this.tenantId}`, this.laboratoireId);
 
@@ -399,16 +410,28 @@ class LaboDB {
           ? {
               laboratoireNom: license.laboratoireNom,
               nomComplet: license.delegueNom,
-              telephone: license.telephone || ''
+              matricule: license.orderNumber || DEFAULT_PROFILE.matricule,
+              telephone: license.telephone || '',
+              email: ''
             }
           : {}),
         tenantId: this.tenantId
       });
-    } else if (license && license.telephone && !profiles[0].telephone) {
-      await this._putLocal(STORES.PROFILE, {
-        ...profiles[0],
-        telephone: license.telephone
-      });
+    } else if (license) {
+      const p = profiles[0];
+      const next = { ...p };
+      let changed = false;
+      if (license.orderNumber && (!p.matricule || p.matricule === DEFAULT_PROFILE.matricule)) {
+        next.matricule = license.orderNumber;
+        changed = true;
+      }
+      if (license.telephone && !p.telephone) {
+        next.telephone = license.telephone;
+        changed = true;
+      }
+      if (changed) {
+        await this._putLocal(STORES.PROFILE, next);
+      }
     }
   }
 
@@ -1649,7 +1672,7 @@ class LaboDB {
       online: navigator.onLine,
       cloudConfigured: Boolean(this.fbFirestore),
       authenticated: Boolean(this.currentUser),
-      userEmail: this.currentUser ? this.currentUser.email : null,
+      deleguePublicId: this.deleguePublicId || (this.tenantId ? `DLG-${this.tenantId.toUpperCase()}` : ''),
       delegueId: this.currentUser ? this.currentUser.uid : null,
       laboratoireId: this.laboratoireId,
       pendingCount: pending.length,
@@ -1738,7 +1761,26 @@ class LaboDB {
     }
   }
 
+  async signInAnonymouslyFirebase() {
+    if (!this.fbAuth) throw new Error('Veuillez d’abord enregistrer la configuration Firebase.');
+    const cur = this.fbAuth.currentUser;
+    let user = cur;
+    if (!user) {
+      const cred = await this.fbAuth.signInAnonymously();
+      user = cred.user;
+    }
+    await this._assertAndBindFirebaseUid(user);
+    this.currentUser = user;
+    await this._notifySyncChange();
+    await this.enqueueAllLocalRecords();
+    await this.syncSharedAndQueue();
+    return user;
+  }
+
   async signInFirebase(email, password) {
+    if (!email || !password) {
+      return this.signInAnonymouslyFirebase();
+    }
     if (!this.fbAuth) throw new Error('Veuillez d’abord enregistrer la configuration Firebase.');
     const cred = await this.fbAuth.signInWithEmailAndPassword(email.trim(), password);
     await this._assertAndBindFirebaseUid(cred.user);
@@ -1749,11 +1791,13 @@ class LaboDB {
   }
 
   async registerFirebase(email, password) {
+    if (!email || !password) {
+      return this.signInAnonymouslyFirebase();
+    }
     if (!this.fbAuth) throw new Error('Veuillez d’abord enregistrer la configuration Firebase.');
     const cred = await this.fbAuth.createUserWithEmailAndPassword(email.trim(), password);
     await this._assertAndBindFirebaseUid(cred.user);
     this.currentUser = cred.user;
-    // Enfile toute la base locale pour une première synchronisation vers le cloud
     await this.enqueueAllLocalRecords();
     await this.syncSharedAndQueue();
     return cred.user;

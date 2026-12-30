@@ -244,6 +244,10 @@
             <input type="text" id="kg-delegate" required placeholder="Ex : Sami Ben Mansour" />
           </div>
           <div class="form-group">
+            <label for="kg-order">Numéro d'ordre / Matricule *</label>
+            <input type="text" id="kg-order" required placeholder="Ex : DLG-1042" style="text-transform:uppercase;" />
+          </div>
+          <div class="form-group">
             <label for="kg-phone">Téléphone (optionnel)</label>
             <input type="tel" id="kg-phone" placeholder="Ex : +216 50 123 456" />
           </div>
@@ -265,7 +269,7 @@
         <div class="actions-row">
           <button type="button" class="btn btn-ok" id="btn-kg-copy">Copier la clé</button>
           <button type="button" class="btn btn-outline" id="btn-kg-whatsapp">Partager WhatsApp</button>
-          <button type="button" class="btn btn-outline" id="btn-kg-email">Envoyer par Email</button>
+          <button type="button" class="btn btn-outline" id="btn-kg-sms">Envoyer par SMS</button>
         </div>
       </div>
     </section>
@@ -388,12 +392,8 @@
           .replace(/\s+/g, ' ');
       }
 
-      async function computeLicenseKey(labName, delegateName) {
-        const cleanLab = normalizeText(labName);
-        const cleanDel = normalizeText(delegateName);
-        const raw = `${cleanLab}|${cleanDel}|${LICENSE_SALT}`;
+      async function sha256Hex(raw) {
         const utf8 = new TextEncoder().encode(raw);
-
         let digest = '';
         if (window.crypto && window.crypto.subtle) {
           try {
@@ -411,7 +411,30 @@
           for (let i = 0; i < utf8.length; i++) bin += String.fromCharCode(utf8[i]);
           digest = sha256PureJs(bin);
         }
+        return digest;
+      }
+
+      async function computeLicenseKey(labName, delegateName, orderNumber = '') {
+        const cleanLab = normalizeText(labName);
+        const cleanDel = normalizeText(delegateName);
+        const cleanOrder = normalizeText(orderNumber);
+        const raw = cleanOrder
+          ? `${cleanLab}|${cleanDel}|${cleanOrder}|${LICENSE_SALT}`
+          : `${cleanLab}|${cleanDel}|${LICENSE_SALT}`;
+        const digest = await sha256Hex(raw);
         return `LBP-${digest.slice(0, 4)}-${digest.slice(4, 8)}-${digest.slice(8, 12)}-${digest.slice(12, 16)}`;
+      }
+
+      async function computeDelegateId(labName, delegateName, orderNumber = '') {
+        const cleanLab = normalizeText(labName);
+        const cleanDel = normalizeText(delegateName);
+        const cleanOrder = normalizeText(orderNumber);
+        const tenantRaw = cleanOrder
+          ? `TENANT_SCOPE|${cleanLab}|${cleanDel}|${cleanOrder}`
+          : `TENANT_SCOPE|${cleanLab}|${cleanDel}`;
+        const digest = await sha256Hex(tenantRaw);
+        const tenantId = digest.slice(0, 16).toLowerCase();
+        return { tenantId, delegueId: `DLG-${tenantId.toUpperCase()}` };
       }
 
       function esc(str) {
@@ -501,24 +524,37 @@
         e.preventDefault();
         const labName = document.getElementById('kg-lab').value.trim().replace(/\s+/g, ' ');
         const delegateName = document.getElementById('kg-delegate').value.trim().replace(/\s+/g, ' ');
+        const orderNumber = (document.getElementById('kg-order')?.value || '').trim().replace(/\s+/g, ' ').toUpperCase();
         const phone = document.getElementById('kg-phone')?.value.trim() || '';
         const duration = document.getElementById('kg-duration')?.value || '365';
-        if (!labName || !delegateName) {
-          toast('Veuillez saisir le laboratoire et le délégué médical.');
+        if (!labName || !delegateName || !orderNumber) {
+          toast('Veuillez saisir le laboratoire, le délégué médical et le numéro d’ordre.');
           return;
         }
 
-        const key = await computeLicenseKey(labName, delegateName);
+        const key = await computeLicenseKey(labName, delegateName, orderNumber);
+        const { tenantId, delegueId } = await computeDelegateId(labName, delegateName, orderNumber);
         let expiryDate = '';
         if (duration !== 'lifetime') {
           const d = new Date();
           d.setUTCDate(d.getUTCDate() + Number(duration));
           expiryDate = d.toISOString().slice(0, 10);
         }
-        lastGenerated = { labName, delegateName, phone, duration, expiryDate, key, createdAt: new Date().toISOString() };
+        lastGenerated = {
+          labName,
+          delegateName,
+          orderNumber,
+          tenantId,
+          delegueId,
+          phone,
+          duration,
+          expiryDate,
+          key,
+          createdAt: new Date().toISOString()
+        };
 
         document.getElementById('kg-preview-identity').innerHTML =
-          `<strong>Laboratoire :</strong> ${esc(labName)} &nbsp;|&nbsp; <strong>Délégué :</strong> ${esc(delegateName)}${expiryDate ? ` &nbsp;|&nbsp; <strong>Échéance :</strong> ${esc(expiryDate)}` : ' &nbsp;|&nbsp; <strong>Illimitée</strong>'}`;
+          `<strong>Laboratoire :</strong> ${esc(labName)} &nbsp;|&nbsp; <strong>Délégué :</strong> ${esc(delegateName)} &nbsp;|&nbsp; <strong>N° Ordre :</strong> ${esc(orderNumber)} &nbsp;|&nbsp; <strong>ID :</strong> <code>${esc(delegueId)}</code>${expiryDate ? ` &nbsp;|&nbsp; <strong>Échéance :</strong> ${esc(expiryDate)}` : ' &nbsp;|&nbsp; <strong>Illimitée</strong>'}`;
         document.getElementById('kg-key-output').textContent = key;
         document.getElementById('kg-result').classList.add('visible');
 
@@ -527,7 +563,7 @@
         saveHistory(history);
         renderHistory();
         await pushKeyToFirebase(lastGenerated);
-        toast('Clé de licence générée !');
+        toast('Clé de licence générée et enregistrée !');
       });
 
       const RTDB_URL = 'https://docpocket-rdv-default-rtdb.europe-west1.firebasedatabase.app/docpocket_licenses_registry';
@@ -551,11 +587,14 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               id: `lic_lbp_${cleanId}`,
+              delegueId: rec.delegueId || '',
+              tenantId: rec.tenantId || '',
               app: 'LaboPocket Pro',
               key: rec.key,
-              doctorName: `${rec.labName} — ${rec.delegateName}`,
+              doctorName: `${rec.labName} — ${rec.delegateName}${rec.orderNumber ? ` (N° ${rec.orderNumber})` : ''}`,
               laboratoireNom: rec.labName,
               delegueNom: rec.delegateName,
+              orderNumber: rec.orderNumber || '',
               phone: rec.phone || '',
               plan: rec.duration === '90' ? 'GRATUIT' : 'PRO',
               duration: String(rec.duration || 'lifetime'),
@@ -595,16 +634,24 @@
           container.innerHTML = items
             .map((item) => {
               const revoked = String(item.status || 'active').toLowerCase() === 'revoked';
+              const dlgId = item.delegueId || (item.tenantId ? `DLG-${String(item.tenantId).toUpperCase()}` : '—');
+              const isExp = item.expiryDate && new Date(`${item.expiryDate}T23:59:59Z`).getTime() <= Date.now();
+              const statusBadge = revoked
+                ? '<span style="color:#FCA5A5;">(RÉVOQUÉE)</span>'
+                : isExp
+                  ? '<span style="color:#FDE047;">(EXPIRÉE)</span>'
+                  : '<span style="color:#86EFAC;">(ACTIVE)</span>';
               return `
               <div class="history-item">
                 <div class="history-meta">
-                  <strong>${esc(item.doctorName || item.key)} ${revoked ? '<span style="color:#FCA5A5;">(RÉVOQUÉE)</span>' : '<span style="color:#86EFAC;">(ACTIVE)</span>'}</strong>
-                  <span>${esc(item.plan || 'PRO')} • Tél : ${esc(item.phone || '—')} • Échéance : ${esc(item.expiryDate || 'Illimitée')}</span>
+                  <strong>${esc(item.doctorName || item.key)} ${statusBadge}</strong>
+                  <span>ID : <code>${esc(dlgId)}</code> • N° Ordre : ${esc(item.orderNumber || '—')} • Plan : ${esc(item.plan || 'PRO')} • Tél : ${esc(item.phone || '—')} • Échéance : ${esc(item.expiryDate || 'Illimitée')}</span>
                 </div>
                 <div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;">
                   <span class="history-key">${esc(item.key)}</span>
-                  <button type="button" class="btn btn-outline" data-fb-extend="${esc(item.key)}">+30j</button>
-                  <button type="button" class="btn ${revoked ? 'btn-ok' : 'btn-danger'}" data-fb-toggle="${esc(item.key)}" data-fb-status="${esc(item.status || 'active')}">${revoked ? 'Réactiver' : 'Révoquer'}</button>
+                  <button type="button" class="btn btn-ok" data-fb-renew="${esc(item.key)}" data-fb-cur="${esc(item.expiryDate || '')}">Renouveler</button>
+                  <button type="button" class="btn ${revoked ? 'btn-ok' : 'btn-outline'}" data-fb-toggle="${esc(item.key)}" data-fb-status="${esc(item.status || 'active')}">${revoked ? 'Réactiver' : 'Révoquer'}</button>
+                  <button type="button" class="btn btn-danger" data-fb-delete="${esc(item.key)}">Effacer</button>
                 </div>
               </div>`;
             })
@@ -616,21 +663,48 @@
 
       document.getElementById('btn-kg-fb-sync')?.addEventListener('click', loadFirebaseRegistry);
       document.getElementById('kg-fb-list')?.addEventListener('click', async (e) => {
-        const extBtn = e.target.closest('[data-fb-extend]');
+        const renewBtn = e.target.closest('[data-fb-renew]');
         const togBtn = e.target.closest('[data-fb-toggle]');
+        const delBtn = e.target.closest('[data-fb-delete]');
         try {
-          if (extBtn) {
-            const key = extBtn.dataset.fbExtend;
+          if (renewBtn) {
+            const key = renewBtn.dataset.fbRenew;
             const cleanId = key.replace(/[^a-zA-Z0-9]/g, '_');
-            const newDate = prompt('Nouvelle date d’expiration (AAAA-MM-JJ) :', new Date(Date.now() + 90 * 86400000).toISOString().slice(0, 10));
-            if (!newDate) return;
+            const default1Yr = new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10);
+            const rawChoice = prompt(
+              'Renouveler la licence :\n- Tapez 90 (+3 mois)\n- Tapez 365 (+1 an)\n- Ou entrez une date AAAA-MM-JJ (ex: ' + default1Yr + ')\n- Ou tapez LIFETIME pour illimitée',
+              default1Yr
+            );
+            if (rawChoice === null) return;
+            const trimmed = rawChoice.trim();
+            let nextExp = default1Yr;
+            let nextDuration = '365';
+            if (/^\d+$/.test(trimmed)) {
+              const days = Math.max(1, Number(trimmed));
+              nextExp = new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
+              nextDuration = String(days);
+            } else if (trimmed.toUpperCase() === 'LIFETIME') {
+              nextExp = '';
+              nextDuration = 'lifetime';
+            } else if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+              nextExp = trimmed;
+            } else {
+              throw new Error('Format invalide. Utilisez 90, 365, AAAA-MM-JJ ou LIFETIME.');
+            }
             const r = await fetch(`${RTDB_URL}/${cleanId}.json${fbQueryAuth()}`, {
               method: 'PATCH',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ expiryDate: newDate.trim(), status: 'active', lastUpdated: new Date().toISOString() })
+              body: JSON.stringify({
+                expiryDate: nextExp,
+                duration: nextDuration,
+                plan: 'PRO',
+                status: 'active',
+                revokedAt: null,
+                lastUpdated: new Date().toISOString()
+              })
             });
             if (!r.ok) throw new Error(`HTTP ${r.status}`);
-            toast(`Échéance mise à jour au ${newDate.trim()}.`);
+            toast(nextExp ? `Licence renouvelée jusqu'au ${nextExp}.` : 'Licence renouvelée (illimitée).');
             await loadFirebaseRegistry();
           } else if (togBtn) {
             const key = togBtn.dataset.fbToggle;
@@ -648,6 +722,16 @@
             });
             if (!r.ok) throw new Error(`HTTP ${r.status}`);
             toast(next === 'revoked' ? 'Licence révoquée sur Firebase.' : 'Licence réactivée sur Firebase.');
+            await loadFirebaseRegistry();
+          } else if (delBtn) {
+            const key = delBtn.dataset.fbDelete;
+            if (!confirm(`Effacer définitivement la licence ${key} de Firebase ?`)) return;
+            const cleanId = key.replace(/[^a-zA-Z0-9]/g, '_');
+            const r = await fetch(`${RTDB_URL}/${cleanId}.json${fbQueryAuth()}`, {
+              method: 'DELETE'
+            });
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            toast('Licence effacée définitivement de Firebase.');
             await loadFirebaseRegistry();
           }
         } catch (err) {
@@ -667,20 +751,21 @@
           `Licence LaboPocket Pro\n` +
           `Laboratoire : ${lastGenerated.labName}\n` +
           `Délégué médical : ${lastGenerated.delegateName}\n` +
+          `N° d'ordre : ${lastGenerated.orderNumber || '—'}\n` +
           `Clé d'activation : ${lastGenerated.key}`;
         window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank');
       });
 
-      document.getElementById('btn-kg-email').addEventListener('click', () => {
+      document.getElementById('btn-kg-sms').addEventListener('click', () => {
         if (!lastGenerated) return;
-        const subject = `Clé d'activation LaboPocket Pro — ${lastGenerated.labName}`;
-        const body =
-          `Bonjour ${lastGenerated.delegateName},\n\n` +
-          `Voici vos identifiants d'activation pour LaboPocket Pro :\n` +
-          `- Nom du Laboratoire : ${lastGenerated.labName}\n` +
-          `- Nom du Délégué médical : ${lastGenerated.delegateName}\n` +
-          `- Clé de licence : ${lastGenerated.key}\n\nCordialement.`;
-        window.location.href = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+        const msg =
+          `Licence LaboPocket Pro\n` +
+          `Laboratoire : ${lastGenerated.labName}\n` +
+          `Délégué : ${lastGenerated.delegateName}\n` +
+          `N° d'ordre : ${lastGenerated.orderNumber || '—'}\n` +
+          `Clé : ${lastGenerated.key}`;
+        const tel = (lastGenerated.phone || '').replace(/\s+/g, '');
+        window.location.href = `sms:${tel}?body=${encodeURIComponent(msg)}`;
       });
 
       document.getElementById('kg-history').addEventListener('click', async (e) => {

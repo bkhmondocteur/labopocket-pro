@@ -5,8 +5,8 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '1.4.0';
-  const APP_VERSION_CODE = 14;
+  const APP_VERSION = '1.5.0';
+  const APP_VERSION_CODE = 15;
   const REMOTE_VERSION_URL = 'https://bkhmondocteur.github.io/labopocket-pro/version.json';
   const DEFAULT_APK_URL = 'https://bkhmondocteur.github.io/labopocket-pro/downloads/LaboPocket-Pro.apk';
 
@@ -1411,31 +1411,34 @@
     const p = await window.LaboDB.getProfile();
     const licBox = document.getElementById('settings-license-box');
     const nomInput = document.getElementById('prof-nom');
+    const matriculeInput = document.getElementById('prof-matricule');
     const laboInput = document.getElementById('prof-labo');
 
     nomInput.value = (state.activeLicense ? state.activeLicense.delegueNom : p.nomComplet) || '';
-    document.getElementById('prof-matricule').value = p.matricule || '';
+    matriculeInput.value = (state.activeLicense && state.activeLicense.orderNumber) || p.matricule || '';
     laboInput.value = (state.activeLicense ? state.activeLicense.laboratoireNom : p.laboratoireNom) || '';
     document.getElementById('prof-zone').value = p.zoneGeographique || '';
     document.getElementById('prof-tel').value = p.telephone || '';
-    document.getElementById('prof-email').value = p.email || '';
 
     if (state.activeLicense) {
       nomInput.readOnly = true;
+      matriculeInput.readOnly = true;
       laboInput.readOnly = true;
       if (licBox) {
         const lic = state.activeLicense;
         const isTrial = Boolean(lic.isTrial || String(lic.licenseKey || '').startsWith('GRATUIT-'));
         const remDays = window.LaboLicense.getRemainingDays(lic);
         const expText = lic.expiresAt || lic.expiryDate ? window.LaboLicense.formatExpiryFr(lic.expiresAt || lic.expiryDate) : 'Illimitée';
+        const dlgId = lic.delegueId || (lic.tenantId ? `DLG-${lic.tenantId.toUpperCase()}` : '—');
         const statusLine = isTrial
           ? `<span style="color:#B45309;font-weight:700;">Essai gratuit 3 mois — ${remDays} jour(s) restant(s) (expire le ${esc(expText)})</span>`
           : `<span style="color:var(--ok);font-weight:700;">Licence complète active${lic.expiryDate ? ` (échéance : ${esc(expText)})` : ''}</span>`;
-        licBox.innerHTML = `${statusLine}<br><strong>Clé :</strong> <code>${esc(lic.licenseKey)}</code><br>
-          <strong>Laboratoire :</strong> ${esc(lic.laboratoireNom)} • <strong>Délégué :</strong> ${esc(lic.delegueNom)}`;
+        licBox.innerHTML = `${statusLine}<br><strong>Clé :</strong> <code>${esc(lic.licenseKey)}</code> • <strong>ID Délégué :</strong> <code>${esc(dlgId)}</code><br>
+          <strong>Laboratoire :</strong> ${esc(lic.laboratoireNom)} • <strong>Délégué :</strong> ${esc(lic.delegueNom)} • <strong>N° Ordre :</strong> ${esc(lic.orderNumber || p.matricule || '—')}`;
       }
     } else {
       nomInput.readOnly = false;
+      matriculeInput.readOnly = false;
       laboInput.readOnly = false;
     }
 
@@ -2176,12 +2179,12 @@
     const box = document.getElementById('firebase-auth-status-box');
     if (!box || !status) return;
     if (status.authenticated) {
-      box.innerHTML = `<strong>Connecté au Cloud Firebase :</strong> ${esc(status.userEmail)}<br>
-        <code>laboratoireId</code> : ${esc(status.laboratoireId)} • <code>delegueId</code> : ${esc(status.delegueId)} • En attente : ${status.pendingCount}`;
+      box.innerHTML = `<strong>Connecté au Cloud Firebase (sans e-mail)</strong><br>
+        <code>ID Délégué</code> : ${esc(status.deleguePublicId || status.delegueId)} • <code>UID Cloud</code> : ${esc(status.delegueId)} • <code>laboratoireId</code> : ${esc(status.laboratoireId)} • En attente : ${status.pendingCount}`;
     } else if (status.cloudConfigured) {
-      box.innerHTML = `<strong>Firebase initialisé</strong> — Non authentifié. Connectez-vous pour synchroniser (${status.pendingCount} élément(s) en attente).`;
+      box.innerHTML = `<strong>Firebase initialisé</strong> — Cliquez sur « Connecter au Cloud » pour synchroniser sans adresse e-mail (${status.pendingCount} élément(s) en attente).`;
     } else {
-      box.innerHTML = `<strong>Mode local IndexedDB actif</strong> — Configurez votre projet Firebase ci-dessous pour activer la synchronisation Cloud Firestore.`;
+      box.innerHTML = `<strong>Mode local IndexedDB actif</strong> — Session isolée par identité (<code>${esc(status.deleguePublicId || '—')}</code>). Configurez Firebase ci-dessous si vous souhaitez la synchronisation Cloud.`;
     }
   }
 
@@ -2566,7 +2569,7 @@
         laboratoireNom: document.getElementById('prof-labo').value,
         zoneGeographique: document.getElementById('prof-zone').value,
         telephone: document.getElementById('prof-tel').value,
-        email: document.getElementById('prof-email').value,
+        email: '',
         signatureBase64
       });
       await refreshAllData();
@@ -2574,36 +2577,24 @@
       showToast('Profil délégué et signature enregistrés.', 'success');
     });
 
-    // Firebase Auth & Sync
-    async function connectFirebase(isRegister) {
+    // Firebase Auth sans e-mail & Sync
+    async function connectFirebaseWithoutEmail() {
       try {
         const rawJson = document.getElementById('fb-config-json').value.trim();
         const labId = document.getElementById('fb-lab-id').value.trim();
-        const email = document.getElementById('fb-auth-email').value.trim();
-        const pass = document.getElementById('fb-auth-password').value;
 
         if (rawJson) {
           const parsedCfg = JSON.parse(rawJson);
           await window.LaboDB.configureFirebase(parsedCfg, labId, true);
         }
-        if (email && pass) {
-          if (isRegister) {
-            await window.LaboDB.registerFirebase(email, pass);
-            showToast('Compte délégué créé et données synchronisées vers Firestore.', 'success');
-          } else {
-            await window.LaboDB.signInFirebase(email, pass);
-            showToast('Authentification Firebase réussie.', 'success');
-          }
-        } else {
-          showToast('Configuration Firebase enregistrée.', 'success');
-        }
+        await window.LaboDB.signInAnonymouslyFirebase();
+        showToast('Connexion Cloud sans e-mail réussie et données synchronisées.', 'success');
       } catch (err) {
         showToast(err.message, 'error');
       }
     }
 
-    document.getElementById('btn-fb-save-connect').addEventListener('click', () => connectFirebase(false));
-    document.getElementById('btn-fb-register').addEventListener('click', () => connectFirebase(true));
+    document.getElementById('btn-fb-save-connect').addEventListener('click', connectFirebaseWithoutEmail);
     document.getElementById('btn-fb-sync-now').addEventListener('click', async () => {
       try {
         await window.LaboDB.enqueueAllLocalRecords();
@@ -3191,11 +3182,14 @@
     const last = window.LaboLicense.getLastIdentity();
     const labInput = document.getElementById('lic-labo')?.value?.trim();
     const delInput = document.getElementById('lic-delegate')?.value?.trim();
+    const orderInput = document.getElementById('lic-order')?.value?.trim();
     const telInput = document.getElementById('lic-phone')?.value?.trim();
 
     const params = {
       laboratoireNom: lic?.laboratoireNom || labInput || last?.laboratoireNom || state.profile?.laboratoireNom || '',
       delegueNom: lic?.delegueNom || delInput || last?.delegueNom || state.profile?.nomComplet || '',
+      orderNumber: lic?.orderNumber || orderInput || last?.orderNumber || state.profile?.matricule || '',
+      delegueId: lic?.delegueId || last?.delegueId || '',
       telephone: lic?.telephone || telInput || last?.telephone || state.profile?.telephone || '',
       licenseKey: lic?.licenseKey || last?.licenseKey || '',
       expiresAt: lic?.expiresAt || lic?.expiryDate || last?.expiresAt || '',
@@ -3256,6 +3250,7 @@
     if (last) {
       if (last.laboratoireNom) document.getElementById('lic-labo').value = last.laboratoireNom;
       if (last.delegueNom) document.getElementById('lic-delegate').value = last.delegueNom;
+      if (last.orderNumber) document.getElementById('lic-order').value = last.orderNumber;
       if (last.telephone) document.getElementById('lic-phone').value = last.telephone;
     }
     document.getElementById('lic-key').value = '';
@@ -3324,8 +3319,9 @@
         try {
           const labName = document.getElementById('lic-labo').value;
           const delegateName = document.getElementById('lic-delegate').value;
+          const orderNumber = document.getElementById('lic-order').value;
           const phone = document.getElementById('lic-phone').value;
-          const check = await window.LaboLicense.activateFreeTrial(labName, delegateName, phone);
+          const check = await window.LaboLicense.activateFreeTrial(labName, delegateName, orderNumber, phone);
           if (!check.valid) {
             errBox.textContent = check.reason;
             errBox.classList.remove('hidden');
@@ -3343,7 +3339,7 @@
           const expFr = window.LaboLicense.formatExpiryFr(check.license.expiresAt);
           await completeActivation(
             check.license,
-            `Accès gratuit 3 mois activé jusqu’au ${expFr} (${check.license.licenseKey}).`
+            `Accès gratuit 3 mois activé jusqu’au ${expFr} (ID : ${check.license.delegueId}).`
           );
         } catch (err) {
           errBox.textContent = err.message || 'Erreur lors de l’activation de l’essai gratuit.';
@@ -3362,6 +3358,7 @@
       try {
         const labName = document.getElementById('lic-labo').value;
         const delegateName = document.getElementById('lic-delegate').value;
+        const orderNumber = document.getElementById('lic-order').value;
         const phone = document.getElementById('lic-phone').value;
         const key = document.getElementById('lic-key').value;
 
@@ -3373,7 +3370,8 @@
 
         const check = await window.LaboLicense.verifyLicense(labName, delegateName, key, {
           checkRemote: true,
-          phone
+          phone,
+          orderNumber
         });
         if (!check.valid) {
           errBox.textContent = check.reason;
